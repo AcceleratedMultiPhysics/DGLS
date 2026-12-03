@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "mps.hpp"
 #include <sstream>
+#include <unordered_map>
+#include <vector>
 #include <iomanip>
 
 // EXT/BDF coefficients (as in libs/timeStepper extbdf3), row = order-1
@@ -34,6 +36,107 @@ static const dfloat bdfB[3][4] = {{1., 1., 0., 0.}, {1.5, 2., -0.5, 0.}, {11./6.
 
 static std::string toString(const dfloat v){
   std::ostringstream s; s << std::setprecision(17) << v; return s.str();
+}
+
+// Nodal distance to the nearest wall face (WALL BOUNDARY FLAGS), exact for straight (2D) and planar parallelogram (3D)
+// faces and needed only up to dmax (the taper of the local wall reinitialization). The wall faces of all ranks are
+// gathered (the nearest wall face of a node near a partition boundary may lie on another rank), bucketed on a grid of
+// cell size dmax by their bounding boxes widened by dmax, and each node is compared with the faces of its cell only;
+// nodes farther than dmax from every wall get 1e30.
+static memory<dfloat> WallDistance(const mesh_t& mesh, const int wallMask, const dfloat dmax, const dlong Ntot){
+  struct face_t { dfloat o[3], u[3], v[3]; };
+  std::vector<face_t> faces;
+  std::unordered_map<long long, std::vector<int>> cells;
+  auto key = [](long long i, long long j, long long k){ return ((i+1048576LL)<<42) | ((j+1048576LL)<<21) | (k+1048576LL); };
+  const int Nq = mesh.Nq, Nfp = mesh.Nfp;
+  const bool is3D = (mesh.dim==3);
+  // local wall faces: origin o and edge vectors u (and v in 3D) from the face corner nodes
+  std::vector<dfloat> loc;
+  for (dlong e=0;e<mesh.Nelements;++e)
+    for (int f=0;f<mesh.Nfaces;++f) {
+      const int bc = mesh.EToB[e*mesh.Nfaces+f];
+      if (!(bc>0 && ((wallMask>>bc)&1))) continue;
+      const int n0 = mesh.faceNodes[f*Nfp];
+      const int n1 = is3D ? mesh.faceNodes[f*Nfp+Nq-1] : mesh.faceNodes[f*Nfp+Nfp-1];
+      const int n2 = is3D ? mesh.faceNodes[f*Nfp+Nfp-Nq] : n0;
+      const dlong b = e*mesh.Np;
+      const dfloat *X[3] = {mesh.x.ptr(), mesh.y.ptr(), is3D ? mesh.z.ptr() : nullptr};
+      for (int c=0;c<3;++c) {
+        const dfloat o = X[c] ? X[c][b+n0] : 0.0;
+        loc.push_back(o);
+        loc.push_back(X[c] ? X[c][b+n1]-o : 0.0);
+        loc.push_back(X[c] ? X[c][b+n2]-o : 0.0);
+      }
+    }
+  // gather the faces of all ranks
+  const int Nr = mesh.size;
+  memory<int> counts(Nr), offsets(Nr);
+  int nloc = (int)loc.size();
+  mesh.comm.Allgather(nloc, counts);
+  int ntot = 0;
+  for (int r=0;r<Nr;++r) { offsets[r] = ntot; ntot += counts[r]; }
+  memory<dfloat> snd(std::max(nloc,1)), all(std::max(ntot,1));
+  for (int i=0;i<nloc;++i) snd[i] = loc[i];
+  mesh.comm.Allgatherv(snd, nloc, all, counts, offsets);
+  for (int i=0;i<ntot;i+=9) {
+    face_t F;
+    dfloat lo[3], hi[3];
+    for (int c=0;c<3;++c) {
+      F.o[c] = all[i+3*c]; F.u[c] = all[i+3*c+1]; F.v[c] = all[i+3*c+2];
+      const dfloat q[4] = {F.o[c], F.o[c]+F.u[c], F.o[c]+F.v[c], F.o[c]+F.u[c]+F.v[c]};
+      lo[c] = std::min(std::min(q[0],q[1]),std::min(q[2],q[3])) - dmax;
+      hi[c] = std::max(std::max(q[0],q[1]),std::max(q[2],q[3])) + dmax;
+    }
+    if (!is3D) { lo[2] = 0.0; hi[2] = 0.0; }
+    const int id = (int)faces.size();
+    faces.push_back(F);
+    for (long long i=(long long)floor(lo[0]/dmax);i<=(long long)floor(hi[0]/dmax);++i)
+      for (long long j=(long long)floor(lo[1]/dmax);j<=(long long)floor(hi[1]/dmax);++j)
+        for (long long k=(long long)floor(lo[2]/dmax);k<=(long long)floor(hi[2]/dmax);++k)
+          cells[key(i,j,k)].push_back(id);
+  }
+
+  // distance from p to the segment a + t d, t in [0,1]
+  auto segDist = [](const dfloat *p, const dfloat *a, const dfloat *d){
+    dfloat dd = 0, pd = 0;
+    for (int c=0;c<3;++c) { dd += d[c]*d[c]; pd += (p[c]-a[c])*d[c]; }
+    dfloat t = (dd > 0) ? pd/dd : 0; t = std::max((dfloat)0, std::min((dfloat)1, t));
+    dfloat r = 0; for (int c=0;c<3;++c) { const dfloat q = p[c]-a[c]-t*d[c]; r += q*q; }
+    return sqrt(r);
+  };
+
+  memory<dfloat> wd(Ntot, (dfloat)1e30);
+  for (dlong n=0;n<mesh.Nelements*mesh.Np;++n) {
+    const dfloat p[3] = {mesh.x[n], mesh.y[n], is3D ? mesh.z[n] : (dfloat)0.0};
+    auto it = cells.find(key((long long)floor(p[0]/dmax), (long long)floor(p[1]/dmax), (long long)floor(p[2]/dmax)));
+    if (it == cells.end()) continue;
+    dfloat dmin = 1e30;
+    for (int id : it->second) {
+      const face_t& F = faces[id];
+      if (!is3D) { dmin = std::min(dmin, segDist(p, F.o, F.u)); continue; }
+      // closest point of the plane: normal equations of min |p - o - s u - t v|
+      dfloat uu=0, uv=0, vv=0, pu=0, pv=0;
+      for (int c=0;c<3;++c) {
+        const dfloat q = p[c]-F.o[c];
+        uu += F.u[c]*F.u[c]; uv += F.u[c]*F.v[c]; vv += F.v[c]*F.v[c]; pu += q*F.u[c]; pv += q*F.v[c];
+      }
+      const dfloat det = uu*vv - uv*uv;
+      const dfloat sp = (vv*pu - uv*pv)/det, tp = (uu*pv - uv*pu)/det;
+      dfloat d;
+      if (sp >= 0 && sp <= 1 && tp >= 0 && tp <= 1) {
+        dfloat r = 0; for (int c=0;c<3;++c) { const dfloat q = p[c]-F.o[c]-sp*F.u[c]-tp*F.v[c]; r += q*q; }
+        d = sqrt(r);
+      } else {
+        dfloat ou[3], ov[3];
+        for (int c=0;c<3;++c) { ou[c] = F.o[c]+F.u[c]; ov[c] = F.o[c]+F.v[c]; }
+        d = std::min(std::min(segDist(p, F.o, F.u), segDist(p, F.o, F.v)),
+                     std::min(segDist(p, ou, F.v), segDist(p, ov, F.u)));
+      }
+      dmin = std::min(dmin, d);
+    }
+    if (dmin <= dmax) wd[n] = dmin;
+  }
+  return wd;
 }
 
 // Set up the ins operators and solvers with the constant viscosity nu0 of the split
@@ -47,6 +150,7 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   settings.getSetting("SURFACE TENSION", sigma);
   settings.getSetting("GRAVITY X", gravX);
   settings.getSetting("GRAVITY Y", gravY);
+  settings.getSetting("GRAVITY Z", gravZ);
   settings.getSetting("FLOW ORDER", flowOrder);
   settings.getSetting("PRESSURE EXTRAPOLATION ORDER", pressureOrder);
   settings.getSetting("TIME STEP", flowDt);
@@ -130,32 +234,27 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   o_Gf    = platform.malloc<dfloat>(Ntot);
   o_kappa = platform.malloc<dfloat>(Ntot);
   o_wallPhiOld = platform.malloc<dfloat>(Ntot);
+  // nodal distance to the nearest wall face (WALL BOUNDARY FLAGS), for the taper of the local wall reinitialization
+  o_wallDist = platform.malloc<dfloat>(WallDistance(mesh, wallMask, 2.0*hmin, Ntot));
   {
-    // nodal distance to the nearest wall face (bc 1, 4, 5), for the taper of the local wall reinitialization
-    std::vector<dfloat> seg;
+    // wall face nodes and their distance to the nearest contact point (ghost condition of the reinitialization)
+    std::vector<char> seen(mesh.Nelements*mesh.Np, 0);
+    std::vector<dlong> ids;
     for (dlong e=0;e<mesh.Nelements;++e)
       for (int f=0;f<mesh.Nfaces;++f) {
         const int bc = mesh.EToB[e*mesh.Nfaces+f];
-        if (!(bc==1 || bc==4 || bc==5)) continue;
-        const int n0 = mesh.faceNodes[f*mesh.Nfp], n1 = mesh.faceNodes[f*mesh.Nfp+mesh.Nfp-1];
-        seg.push_back(mesh.x[e*mesh.Np+n0]); seg.push_back(mesh.y[e*mesh.Np+n0]);
-        seg.push_back(mesh.x[e*mesh.Np+n1]); seg.push_back(mesh.y[e*mesh.Np+n1]);
+        if (!(bc>0 && ((wallMask>>bc)&1))) continue;
+        for (int i=0;i<mesh.Nfp;++i) {
+          const dlong id = mesh.vmapM[(e*mesh.Nfaces+f)*mesh.Nfp+i];
+          if (!seen[id]) { seen[id] = 1; ids.push_back(id); }
+        }
       }
-    memory<dfloat> wd(Ntot, (dfloat)1e30);
-    for (dlong n=0;n<mesh.Nelements*mesh.Np;++n) {
-      const dfloat px = mesh.x[n], py = mesh.y[n];
-      dfloat dmin = 1e30;
-      for (size_t k=0;k<seg.size();k+=4) {
-        const dfloat ax = seg[k], ay = seg[k+1], bx = seg[k+2], by = seg[k+3];
-        const dfloat ex = bx-ax, ey = by-ay, l2 = ex*ex + ey*ey;
-        dfloat t = (l2 > 0.0) ? ((px-ax)*ex + (py-ay)*ey)/l2 : 0.0;
-        t = (t < 0.0) ? 0.0 : ((t > 1.0) ? 1.0 : t);
-        const dfloat dx = px-ax-t*ex, dy = py-ay-t*ey;
-        dmin = std::min(dmin, (dfloat)sqrt(dx*dx + dy*dy));
-      }
-      wd[n] = dmin;
+    if (!ids.empty()) {
+      wallNodeIds.malloc(ids.size());
+      for (size_t m=0;m<ids.size();++m) wallNodeIds[m] = ids[m];
     }
-    o_wallDist = platform.malloc<dfloat>(wd);
+    contactDistH.malloc(Ntot, (dfloat)1e30);
+    o_contactDist = platform.malloc<dfloat>(contactDistH);
   }
   o_Uhist = platform.malloc<dfloat>(3*Ntot*NVfields);
   o_Nhist = platform.malloc<dfloat>(3*Ntot*NVfields);
@@ -174,11 +273,14 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
     o_gmW = platform.malloc<dfloat>(Ntot*NVfields);
     // preconditioner solves: own PCG objects with a zero initial guess, so that the Krylov vectors do not
     // enter the extrapolation history of the main velocity solve
-    const dlong Nl = flow.uSolver.Ndofs, Nh = flow.uSolver.Nhalo;
-    precULinearSolver.Setup<LinearSolver::pcg<dfloat>>(Nl, Nh, platform, flow.vSettings, mesh.comm);
-    precVLinearSolver.Setup<LinearSolver::pcg<dfloat>>(Nl, Nh, platform, flow.vSettings, mesh.comm);
-    precULinearSolver.SetupInitialGuess<InitialGuess::Zero<dfloat>>(Nl, platform, flow.vSettings, mesh.comm);
-    precVLinearSolver.SetupInitialGuess<InitialGuess::Zero<dfloat>>(Nl, platform, flow.vSettings, mesh.comm);
+    // (one per velocity component: with C0 velocity the masked dof counts differ between components)
+    elliptic_t* S[3] = {&flow.uSolver, &flow.vSolver, &flow.wSolver};
+    linearSolver_t<dfloat>* L[3] = {&precULinearSolver, &precVLinearSolver, &precWLinearSolver};
+    for (int c=0;c<NVfields;++c) {
+      const dlong Nl = S[c]->Ndofs, Nh = S[c]->Nhalo;
+      L[c]->Setup<LinearSolver::pcg<dfloat>>(Nl, Nh, platform, flow.vSettings, mesh.comm);
+      L[c]->SetupInitialGuess<InitialGuess::Zero<dfloat>>(Nl, platform, flow.vSettings, mesh.comm);
+    }
   }
   o_gradPhi = platform.malloc<dfloat>(Ntot*NVfields);
   o_Utilde  = platform.malloc<dfloat>(Ntot*NVfields);
@@ -192,9 +294,9 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
     o_GdP  = platform.malloc<dfloat>(Ntot*NVfields);
     varPressure.o_irho = o_irho;
   }
-  o_S8      = platform.malloc<dfloat>(Ntot*8);
+  o_S8      = platform.malloc<dfloat>(Ntot*NSfields);
   o_gradMu  = platform.malloc<dfloat>(Ntot*NVfields);
-  s8TraceHalo = mesh.HaloTraceSetup(8);
+  s8TraceHalo = mesh.HaloTraceSetup(NSfields);
 
   std::string oklFilePrefix = DMPS "/okl/";
   std::string suffix = mesh.elementSuffix();
@@ -231,16 +333,27 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   viscousGradKernel = platform.buildKernel(fileName, "mpsViscousGrad" + suffix, kernelInfo);
   viscousDivKernel  = platform.buildKernel(fileName, "mpsViscousDiv" + suffix, kernelInfo);
   curvatureKernel   = platform.buildKernel(fileName, "mpsCurvature" + suffix, kernelInfo);
-  curvatureLSQKernel = platform.buildKernel(fileName, "mpsCurvatureLSQ" + suffix, kernelInfo);
   wallBlendKernel = platform.buildKernel(fileName, "mpsWallBlend", kernelInfo);
+  curvatureLSQKernel = platform.buildKernel(fileName, "mpsCurvatureLSQ" + suffix, kernelInfo);
   contactAngleKernel = platform.buildKernel(std::string(DMPS "/okl/") + "mpsContactAngle" + suffix + ".okl",
                                             "mpsContactAngle" + suffix, kernelInfo);
   o_gllz = platform.malloc<dfloat>(mesh.gllz);
 
+  // local slip at contact lines (IPDG velocity: the u, v solvers read their boundary flags at every solve)
+  settings.getSetting("CONTACT LINE SLIP WIDTH", contactLineSlipWidth);
+  contactLineSlipWidth *= propertyEps;
+  if (contactLineSlipWidth > 0.0) {
+    LIBP_ABORT("mps: CONTACT LINE SLIP WIDTH needs IPDG velocity", flow.vDisc_c0);
+    contactLineSlipKernel = platform.buildKernel(std::string(DMPS "/okl/") + "mpsContactLineSlip.okl",
+                                                 "mpsContactLineSlip", kernelInfo);
+    o_EToB0  = platform.malloc<int>(mesh.EToB);
+    o_EToBu0 = platform.malloc<int>(flow.uSolver.EToB);
+    o_EToBv0 = platform.malloc<int>(flow.vSolver.EToB);
+    if (mesh.dim==3) o_EToBw0 = platform.malloc<int>(flow.wSolver.EToB);
+  }
+
   // subcycling: the ins subcycle advection kernels (advecting velocity Ue, advected field U)
   if (advectionSubcycles > 0) {
-    LIBP_ABORT("mps: ADVECTION SUBCYCLES is implemented for Quad2D only",
-               !(mesh.elementType==Mesh::QUADRILATERALS && mesh.dim==2));
     properties_t subInfo = kernelInfo;
     const int maxNodes = std::max(mesh.Np, mesh.Nfp*mesh.Nfaces);
     subInfo["defines/" "p_maxNodes"] = maxNodes;
@@ -266,7 +379,25 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
 // sigma kappa grad G with the same DG gradient as the pressure (balanced force), G the
 // density weighted Heaviside (the force sits on the heavy side and f/rho does not blow
 // up in the light phase at large density ratios)
+// local slip at contact lines: wall faces near the interface become slip faces for this step
+void mps_t::ContactLineSlip(){
+  if (contactLineSlipWidth <= 0.0) return;
+  const dlong NF = mesh.Nelements*mesh.Nfaces;
+  mesh.o_EToB.copyFrom(o_EToB0, NF);
+  flow.uSolver.o_EToB.copyFrom(o_EToBu0, NF);
+  flow.vSolver.o_EToB.copyFrom(o_EToBv0, NF);
+  if (mesh.dim==3) {
+    flow.wSolver.o_EToB.copyFrom(o_EToBw0, NF);
+    contactLineSlipKernel(mesh.Nelements, contactLineSlipWidth, o_EToB0, mesh.o_vmapM, mesh.o_sgeo, o_phi,
+                          mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB, flow.wSolver.o_EToB);
+  } else
+    contactLineSlipKernel(mesh.Nelements, contactLineSlipWidth, o_EToB0, mesh.o_vmapM, mesh.o_sgeo, o_phi,
+                          mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB);
+}
+
 void mps_t::UpdateProperties(const dfloat T){
+
+  ContactLineSlip();
 
   const dlong N = mesh.Nelements*mesh.Np;
   propertiesKernel(N, densityScaling, harmonicDensity, propertyEps, rhoIn, rhoOut, muIn, muOut, o_phi, o_rho, o_mu, o_Hf, o_Gf);
@@ -282,9 +413,18 @@ void mps_t::UpdateProperties(const dfloat T){
     // (a 90 degree contact angle) instead of the ins wall velocity condition
     if (curvatureLSQ) {
       platform.linAlg().set(Ntot, (dfloat)0.0, o_kappa);
-      curvatureLSQKernel(NbandElements, o_bandElements, mesh.Nelements, o_EToE, o_elementLayer,
-                         mesh.o_x, mesh.o_y, mesh.o_EToB, mesh.o_vmapM, mesh.o_sgeo, curvatureWallMirror, cosContactAngle, curvatureMirrorWeight,
-                         hmin, kappaMax, curvatureNbrWeight, o_phi, o_kappa);
+      // the fit uses the face neighbours, also those on other ranks: full element halo of phi, halo coordinates
+      mesh.halo.Exchange(o_phi, mesh.Np);
+      const dlong NeT = mesh.Nelements + mesh.totalHaloPairs;
+      if (mesh.dim==3)
+        curvatureLSQKernel(NbandElements, o_bandElements, NeT, o_EToE, o_elementLayer,
+                           o_xh, o_yh, o_zh, mesh.o_EToB, mesh.o_vmapM, mesh.o_sgeo, mesh.o_vgeo, mesh.o_D,
+                           curvatureWallMirror, cosContactAngle, curvatureMirrorWeight,
+                           hmin, kappaMax, curvatureNbrWeight, o_phi, o_kappa);
+      else
+        curvatureLSQKernel(NbandElements, o_bandElements, NeT, o_EToE, o_elementLayer,
+                           o_xh, o_yh, mesh.o_EToB, mesh.o_vmapM, mesh.o_sgeo, curvatureWallMirror, cosContactAngle, curvatureMirrorWeight,
+                           hmin, kappaMax, curvatureNbrWeight, o_phi, o_kappa);
     } else {
       flow.Gradient(1.0, o_phi, 0.0, o_gradPhi, T);
       normalizeKernel(mesh.Nelements, o_gradPhi);
@@ -308,7 +448,7 @@ void mps_t::ViscousRemainder(deviceMemory<dfloat>& o_Uin, deviceMemory<dfloat>& 
   flow.vTraceHalo.Exchange(o_Uin, 1);
   viscousGradKernel(mesh.Nelements, mesh.o_vgeo, mesh.o_sgeo, mesh.o_D,
                     mesh.o_vmapM, mesh.o_vmapP, mesh.o_EToB, T,
-                    mesh.o_x, mesh.o_y, nu0, o_mu, o_Uin, o_S8);
+                    mesh.o_x, mesh.o_y, mesh.o_z, nu0, o_mu, o_Uin, o_S8);
   s8TraceHalo.Exchange(o_S8, 1);
   viscousDivKernel(mesh.Nelements, mesh.o_vgeo, mesh.o_sgeo, mesh.o_D,
                    mesh.o_vmapP, mesh.o_EToB, nu0, o_rho, o_gradMu, o_S8, o_Vout);
@@ -388,12 +528,12 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
     flowRhsKernel(mesh.Nelements, _dt, b[1], b[2], b[3], ea0, ea1, ea2,
                   B0, B1, B2, N0, N1, N2,
-                  o_Visc, o_GP, o_Fst, o_rho, sRho0, gravX, gravY, o_flowRhs);
+                  o_Visc, o_GP, o_Fst, o_rho, sRho0, gravX, gravY, gravZ, o_flowRhs);
 
     // velocity Helmholtz with the constant nu0 of the ins solver
     if (pass==0) o_Ustar.copyFrom(o_Utilde);
     flow.VelocitySolve(o_Ustar, o_flowRhs, gamma, T);
-    NiterU = flow.NiterU; NiterV = flow.NiterV;
+    NiterU = flow.NiterU; NiterV = flow.NiterV; if (mesh.dim==3) NiterW = flow.NiterW;
     // implicit variable viscosity: correct U* from the explicit V(u~) to V(U*)
     if (viscousImplicit) ImplicitViscousSolve(o_Ustar, gamma, T);
 
@@ -498,8 +638,8 @@ void mps_t::RunFlow(){
   dt = flowDt;
 
   if (mesh.rank==0)
-    printf("two-phase flow: rho in/out %g/%g, mu in/out %g/%g, sigma %g, g (%g,%g), rho0 %g, nu0 %g, dt %g, %s split, p~ order %d, EXT/BDF order %d\n",
-           rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY, rho0, nu0, flowDt,
+    printf("two-phase flow: rho in/out %g/%g, mu in/out %g/%g, sigma %g, g (%g,%g,%g), rho0 %g, nu0 %g, dt %g, %s split, p~ order %d, EXT/BDF order %d\n",
+           rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY, gravZ, rho0, nu0, flowDt,
            pressureIncremental ? "incremental" : "Dodd-Ferrante", pressureOrder, flowOrder);
 
   dfloat outputInterval;
@@ -517,7 +657,10 @@ void mps_t::RunFlow(){
     if (levelSetMotion == 2) {
       LevelSetAdvance(time, flowDt, tstep+1);
       // local reinitialization of the wall elements with the contact angle (ghost condition through the LSQ mirror)
-      if (wallReinit && NbandElements && (tstep+1) % wallReinitInterval == 0) {
+      // (collective: the band count is global, a rank without band elements still takes part)
+      hlong nbG = (wallReinit && (tstep+1) % wallReinitInterval == 0) ? NbandElements : 0;
+      if (wallReinit && (tstep+1) % wallReinitInterval == 0) comm.Allreduce(nbG, Comm::Sum);
+      if (nbG > 0) {
         WallRedistance();
         if (massCorrection) MassCorrection();
         BandCheck();
@@ -581,8 +724,7 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
 
   if (reinitEnabled) {
     bool doReinit = (reinitInterval > 0 && tstep % reinitInterval == 0);
-    if (!doReinit && reinitTolerance > 0.0 && tstep % reinitCheckInterval == 0)
-      doReinit = (GradientDeviation() > reinitTolerance);
+    if (!doReinit) doReinit = ReinitTriggered(tstep, t0 + _dt);
     if (doReinit) {
       Reinitialize();
       if (massCorrection) MassCorrection();

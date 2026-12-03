@@ -1,0 +1,146 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// Volume term of the level set equation phi_t + u.grad(phi) = 0 on hexahedra (see
+// mpsLevelSetVolumeQuad2D.okl): DG strong form in unmarked elements, upwind subcell FV in
+// fluctuation form on the (N+1)^3 GLL subcells in marked ones, with the contravariant
+// velocities ur = u.grad(r), us = u.grad(s), ut = u.grad(t) and the reconstructed edge states
+// (fields 0/1: left/right in r, 2/3: in s, 4/5: in t). The element face fluctuations are the
+// DG upwind jumps of the surface kernel. Node n = k Nq^2 + j Nq + i (i along r, j along s, k along t).
+// NB: the FV part assumes a constant Jacobian per element (affine hexes).
+
+#define cubeThreads                             \
+  for(int k=0;k<p_Nq;++k;@inner(2))             \
+    for(int j=0;j<p_Nq;++j;@inner(1))           \
+      for(int i=0;i<p_Nq;++i;@inner(0))
+
+@kernel void mpsLevelSetVolumeHex3D(const dlong Nlist,
+                                    @restrict const  dlong  *  list,
+                                    @restrict const  dfloat *  vgeo,
+                                    @restrict const  dfloat *  D,
+                                    @restrict const  dfloat *  gllw,
+                                    @restrict const  int    *  elementMark,
+                                    @restrict const  dfloat *  U,
+                                    @restrict const  dfloat *  phi,
+                                    @restrict const  dfloat *  phiEdge,
+                                    @restrict dfloat *  rhs){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    const dlong e = list[l];
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_w[p_Nq];
+    @shared dfloat s_phi[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_ur[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_us[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_ut[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_E[6][p_Nq][p_Nq][p_Nq];
+
+    @exclusive dfloat r_ur, r_us, r_ut;
+
+    const int mark = elementMark[e];
+
+    cubeThreads{
+      if (k==0) s_D[j][i] = D[j*p_Nq+i];
+      if (k==0 && j==0) s_w[i] = gllw[i];
+
+      const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+      s_phi[k][j][i] = phi[e*p_Np + n];
+
+      if (mark) {
+        const dlong eid = e*p_Np*6 + n;
+        for (int f=0;f<6;++f) s_E[f][k][j][i] = phiEdge[eid + f*p_Np];
+      }
+
+      const dlong gbase = e*p_Np*p_Nvgeo + n;
+      const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID], rz = vgeo[gbase+p_Np*p_RZID];
+      const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID], sz = vgeo[gbase+p_Np*p_SZID];
+      const dfloat tx = vgeo[gbase+p_Np*p_TXID], ty = vgeo[gbase+p_Np*p_TYID], tz = vgeo[gbase+p_Np*p_TZID];
+
+      const dlong vid = e*p_Np*p_NVfields + n;
+      const dfloat u = U[vid + 0*p_Np], v = U[vid + 1*p_Np], w = U[vid + 2*p_Np];
+
+      r_ur = u*rx + v*ry + w*rz;
+      r_us = u*sx + v*sy + w*sz;
+      r_ut = u*tx + v*ty + w*tz;
+      s_ur[k][j][i] = r_ur;
+      s_us[k][j][i] = r_us;
+      s_ut[k][j][i] = r_ut;
+    }
+
+    cubeThreads{
+      const dlong id = e*p_Np + k*p_Nq*p_Nq + j*p_Nq + i;
+
+      dfloat rhsn = 0.0;
+
+      if (mark==0) {
+        dfloat dr = 0.0, ds = 0.0, dt = 0.0;
+        #pragma unroll p_Nq
+        for(int n=0;n<p_Nq;++n){
+          dr += s_D[i][n]*s_phi[k][j][n];
+          ds += s_D[j][n]*s_phi[k][n][i];
+          dt += s_D[k][n]*s_phi[n][j][i];
+        }
+        rhsn = -(r_ur*dr + r_us*ds + r_ut*dt);
+      } else {
+        // r direction: in-cell term and interior subcell faces
+        dfloat fr = r_ur*(s_E[1][k][j][i] - s_E[0][k][j][i]);
+        if (i>0) {
+          const dfloat a = 0.5*(s_ur[k][j][i-1] + r_ur);
+          fr += (a > 0.0 ? a : 0.0)*(s_E[0][k][j][i] - s_E[1][k][j][i-1]);
+        }
+        if (i<p_Nq-1) {
+          const dfloat a = 0.5*(r_ur + s_ur[k][j][i+1]);
+          fr += (a < 0.0 ? a : 0.0)*(s_E[0][k][j][i+1] - s_E[1][k][j][i]);
+        }
+        // s direction
+        dfloat fs = r_us*(s_E[3][k][j][i] - s_E[2][k][j][i]);
+        if (j>0) {
+          const dfloat a = 0.5*(s_us[k][j-1][i] + r_us);
+          fs += (a > 0.0 ? a : 0.0)*(s_E[2][k][j][i] - s_E[3][k][j-1][i]);
+        }
+        if (j<p_Nq-1) {
+          const dfloat a = 0.5*(r_us + s_us[k][j+1][i]);
+          fs += (a < 0.0 ? a : 0.0)*(s_E[2][k][j+1][i] - s_E[3][k][j][i]);
+        }
+        // t direction
+        dfloat ft = r_ut*(s_E[5][k][j][i] - s_E[4][k][j][i]);
+        if (k>0) {
+          const dfloat a = 0.5*(s_ut[k-1][j][i] + r_ut);
+          ft += (a > 0.0 ? a : 0.0)*(s_E[4][k][j][i] - s_E[5][k-1][j][i]);
+        }
+        if (k<p_Nq-1) {
+          const dfloat a = 0.5*(r_ut + s_ut[k+1][j][i]);
+          ft += (a < 0.0 ? a : 0.0)*(s_E[4][k+1][j][i] - s_E[5][k][j][i]);
+        }
+        rhsn = -fr/s_w[i] - fs/s_w[j] - ft/s_w[k];
+      }
+
+      rhs[id] = rhsn;
+    }
+  }
+}

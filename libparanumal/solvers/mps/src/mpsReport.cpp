@@ -79,6 +79,108 @@ void mps_t::LevelSetErrors(const dfloat T, dfloat& errL2, dfloat& errInf,
   errL2 = sqrt(errL2);
 }
 
+
+// Sharp-interface measures in 3D: every GLL subcell of every element is split into six tetrahedra (Kuhn
+// triangulation), phi, y and v are linear on each tetrahedron, and the part phi < 0 is integrated exactly: volume,
+// interface area (the zero level polygon), first moment in y and the integral of v. Used for the benchmark
+// quantities of the three-dimensional rising bubble (sphericity, centre of mass, rise velocity).
+namespace {
+struct cutAcc { double V=0, A=0, Y=0, W=0; std::vector<float>* tri=nullptr; };
+inline void tetAdd(cutAcc& a, const double P[4][3], const double f[4], const double v[4], const double sgnVol=1.0){
+  // volume, moments of the tet P with linear fields
+  const double ax=P[1][0]-P[0][0], ay=P[1][1]-P[0][1], az=P[1][2]-P[0][2];
+  const double bx=P[2][0]-P[0][0], by=P[2][1]-P[0][1], bz=P[2][2]-P[0][2];
+  const double cx=P[3][0]-P[0][0], cy=P[3][1]-P[0][1], cz=P[3][2]-P[0][2];
+  const double vol = fabs(ax*(by*cz-bz*cy) - ay*(bx*cz-bz*cx) + az*(bx*cy-by*cx))/6.0;
+  (void)f;
+  a.V += sgnVol*vol;
+  a.Y += sgnVol*vol*0.25*(P[0][1]+P[1][1]+P[2][1]+P[3][1]);
+  a.W += sgnVol*vol*0.25*(v[0]+v[1]+v[2]+v[3]);
+}
+inline void triKeep(cutAcc& acc, const double a[3], const double b[3], const double c[3]){
+  if (!acc.tri) return;
+  for (const double* X : {a, b, c}) for (int k=0;k<3;++k) acc.tri->push_back((float)X[k]);
+}
+inline double triArea(const double a[3], const double b[3], const double c[3]){
+  const double ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2], vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
+  const double nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
+  return 0.5*sqrt(nx*nx+ny*ny+nz*nz);
+}
+// the part phi < 0 of one tetrahedron
+inline void cutTet(cutAcc& a, const double P[4][3], const double f[4], const double v[4]){
+  int neg[4], pos[4], nn=0, np=0;
+  for (int i=0;i<4;++i) { if (f[i] < 0.0) neg[nn++] = i; else pos[np++] = i; }
+  if (nn==0) return;
+  if (nn==4) { tetAdd(a, P, f, v); return; }
+  // point and field on edge (i,j) at phi = 0
+  auto cut = [&](int i, int j, double X[3], double& vv){
+    const double t = f[i]/(f[i]-f[j]);
+    for (int c=0;c<3;++c) X[c] = P[i][c] + t*(P[j][c]-P[i][c]);
+    vv = v[i] + t*(v[j]-v[i]);
+  };
+  if (nn==1 || nn==3) {
+    // small corner tet at the single vertex k (negative if nn==1, positive if nn==3)
+    const int k = (nn==1) ? neg[0] : pos[0];
+    const int *o = (nn==1) ? pos : neg;
+    double T[4][3], tf[4] = {0,0,0,0}, tv[4];
+    for (int c=0;c<3;++c) T[0][c] = P[k][c];
+    tv[0] = v[k];
+    for (int m=0;m<3;++m) cut(k, o[m], T[m+1], tv[m+1]);
+    a.A += triArea(T[1], T[2], T[3]);
+    triKeep(a, T[1], T[2], T[3]);
+    if (nn==1) tetAdd(a, T, tf, tv);
+    else { tetAdd(a, P, f, v); tetAdd(a, T, tf, tv, -1.0); }
+    return;
+  }
+  // nn==2: wedge between the negative edge (n0,n1) and the four cut points
+  const int n0=neg[0], n1=neg[1], p0=pos[0], p1=pos[1];
+  double A0[3], A1[3], B0[3], B1[3], va0, va1, vb0, vb1;   // A: cuts from n0, B: cuts from n1
+  cut(n0, p0, A0, va0); cut(n0, p1, A1, va1); cut(n1, p0, B0, vb0); cut(n1, p1, B1, vb1);
+  a.A += triArea(A0, A1, B1) + triArea(A0, B1, B0);
+  triKeep(a, A0, A1, B1); triKeep(a, A0, B1, B0);
+  // wedge (n0, A0, A1 | n1, B0, B1) = 3 tets
+  double T[4][3], tv[4], tf[4] = {0,0,0,0};
+  auto set = [&](int m, const double* X, double vv){ for (int c=0;c<3;++c) T[m][c] = X[c]; tv[m] = vv; };
+  set(0, P[n0], v[n0]); set(1, A0, va0); set(2, A1, va1); set(3, P[n1], v[n1]); tetAdd(a, T, tf, tv);
+  set(0, A0, va0); set(1, A1, va1); set(2, P[n1], v[n1]); set(3, B1, vb1); tetAdd(a, T, tf, tv);
+  set(0, A0, va0); set(1, P[n1], v[n1]); set(2, B0, vb0); set(3, B1, vb1); tetAdd(a, T, tf, tv);
+}
+}
+
+static void SharpMeasures3D(const mesh_t& mesh, const memory<dfloat>& phi, const memory<dfloat>& U, const int NVfields,
+                            double& V, double& A, double& Yc, double& Vc, std::vector<float>* tri=nullptr){
+  const int Nq = mesh.Nq, Np = mesh.Np;
+  // Kuhn split of the unit cube (vertex bits: 1 = r, 2 = s, 4 = t)
+  static const int kuhn[6][4] = {{0,1,3,7},{0,1,5,7},{0,2,3,7},{0,2,6,7},{0,4,5,7},{0,4,6,7}};
+  cutAcc acc;
+  acc.tri = tri;
+  for (dlong e=0;e<mesh.Nelements;++e) {
+    const dlong b = e*Np;
+    bool any = false;
+    for (int n=0;n<Np;++n) if (phi[b+n] < 0.0) { any = true; break; }
+    if (!any) continue;
+    for (int k=0;k<Nq-1;++k)
+      for (int j=0;j<Nq-1;++j)
+        for (int i=0;i<Nq-1;++i) {
+          dlong id[8];
+          for (int c=0;c<8;++c) id[c] = b + ((k+((c>>2)&1))*Nq + (j+((c>>1)&1)))*Nq + (i+(c&1));
+          for (int t=0;t<6;++t) {
+            double P[4][3], f[4], v[4];
+            for (int m=0;m<4;++m) {
+              const dlong q = id[kuhn[t][m]];
+              P[m][0] = mesh.x[q]; P[m][1] = mesh.y[q]; P[m][2] = mesh.z[q];
+              f[m] = phi[q];
+              v[m] = U[e*Np*NVfields + Np + (q-b)];
+            }
+            cutTet(acc, P, f, v);
+          }
+        }
+  }
+  double s[4] = {acc.V, acc.A, acc.Y, acc.W};
+  for (int i=0;i<4;++i) mesh.comm.Allreduce(s[i], Comm::Sum);
+  V = s[0]; A = s[1]; Yc = (s[0]>0) ? s[2]/s[0] : 0.0; Vc = (s[0]>0) ? s[3]/s[0] : 0.0;
+}
+
 void mps_t::Report(dfloat time, int tstep){
 
   static int frame=0;
@@ -103,19 +205,26 @@ void mps_t::Report(dfloat time, int tstep){
     o_rho.copyTo(hrho, N);
     memory<dfloat> hy(N);
     for (dlong n=0;n<N;++n) hy[n] = mesh.y[n];
-    dfloat umax=0, ke=0, pin=0, win=0, pout=0, wout=0, Hint=0, yH=0, vH=0;
-    dfloat exmin=1e30, exmax=-1e30, eymin=1e30, eymax=-1e30;
+    const bool is3D = (mesh.dim==3);
+    dfloat umax=0, ke=0, pin=0, win=0, pout=0, wout=0, Hint=0, yH=0, vH=0, zH=0, wH=0;
+    dfloat exmin=1e30, exmax=-1e30, eymin=1e30, eymax=-1e30, ezmin=1e30, ezmax=-1e30;
     for (dlong e=0;e<mesh.Nelements;++e)
       for (int n=0;n<mesh.Np;++n) {
         const dlong id = e*mesh.Np+n;
-        const dfloat u = hu[e*mesh.Np*NVfields+n], v = hu[e*mesh.Np*NVfields+mesh.Np+n];
+        const dfloat v = hu[e*mesh.Np*NVfields+mesh.Np+n];
+        dfloat u2 = 0.0;
+        for (int fld=0;fld<NVfields;++fld) { const dfloat uf = hu[e*mesh.Np*NVfields+fld*mesh.Np+n]; u2 += uf*uf; }
         const dfloat w = mesh.wJ[id];
-        umax = std::max(umax, (dfloat)sqrt(u*u+v*v));
-        ke += 0.5*w*hrho[id]*(u*u+v*v);
+        umax = std::max(umax, (dfloat)sqrt(u2));
+        ke += 0.5*w*hrho[id]*u2;
         Hint += w*hH[id]; yH += w*hH[id]*hy[id]; vH += w*hH[id]*v;
+        if (is3D) {
+          zH += w*hH[id]*mesh.z[id]; wH += w*hH[id]*hu[e*mesh.Np*NVfields+2*mesh.Np+n];
+        }
         if (hH[id] > 0.5) {
           exmin = std::min(exmin, mesh.x[id]); exmax = std::max(exmax, mesh.x[id]);
           eymin = std::min(eymin, hy[id]);     eymax = std::max(eymax, hy[id]);
+          if (is3D) { ezmin = std::min(ezmin, mesh.z[id]); ezmax = std::max(ezmax, mesh.z[id]); }
         }
         if (hH[id] > 0.999) { pin += w*hp[id]; win += w; }
         if (hH[id] < 0.001) { pout += w*hp[id]; wout += w; }
@@ -127,10 +236,56 @@ void mps_t::Report(dfloat time, int tstep){
     comm.Allreduce(Hint, Comm::Sum); comm.Allreduce(yH, Comm::Sum); comm.Allreduce(vH, Comm::Sum);
     comm.Allreduce(exmin, Comm::Min); comm.Allreduce(exmax, Comm::Max);
     comm.Allreduce(eymin, Comm::Min); comm.Allreduce(eymax, Comm::Max);
+    comm.Allreduce(zH, Comm::Sum);    comm.Allreduce(wH, Comm::Sum);
+    comm.Allreduce(ezmin, Comm::Min); comm.Allreduce(ezmax, Comm::Max);
     if (mesh.rank==0 && levelSetMotion==2)
       printf("%10.5f (%6d): inside area %.8e, centroid y %.6f, rise velocity %.6f, extent x [%.5f,%.5f] y [%.5f,%.5f], LS substeps %d, reinits %d, rebuilds %d\n",
              time, tstep, Hint, Hint>0?yH/Hint:0.0, Hint>0?vH/Hint:0.0, exmin, exmax, eymin, eymax,
              NlsSubsteps, Nreinits, Nrebuilds);
+    // 3D: the "area" above is the volume; add the z centroid, the mean w and the z extent (GRAVITY Z cases rise in z)
+    if (mesh.rank==0 && levelSetMotion==2 && is3D)
+      printf("%10.5f (%6d): 3D inside volume %.8e, centroid z %.6f, mean w %.6f, extent z [%.5f,%.5f], iters W %d\n",
+             time, tstep, Hint, Hint>0?zH/Hint:0.0, Hint>0?wH/Hint:0.0, ezmin, ezmax, NiterW);
+    if (levelSetMotion==2 && is3D) {
+      // sharp measures of phi < 0 (linear phi on the tetrahedra of the GLL subcells); sphericity = area of the sphere of
+      // the same volume / interface area
+      o_phi.copyTo(phi);
+      double Vs, As, Ys, Ws;
+      std::vector<float> tri;
+      const bool isoOut = settings.compareSetting("OUTPUT INTERFACE", "TRUE");
+      SharpMeasures3D(mesh, phi, hu, NVfields, Vs, As, Ys, Ws, isoOut ? &tri : nullptr);
+      if (isoOut) {
+        // zero level triangles of this rank: binary float32, 9 values per triangle, after a header line with the time
+        std::string nm;
+        settings.getSetting("OUTPUT FILE NAME", nm);
+        char tn[BUFSIZ];
+        sprintf(tn, "%s_%04d_%05d.tri", nm.c_str(), mesh.rank, NreportCalls);
+        FILE *ft = fopen(tn, "wb");
+        if (ft) {
+          fprintf(ft, "%.8f %lld\n", (double)time, (long long)(tri.size()/9));
+          if (!tri.empty()) fwrite(tri.data(), sizeof(float), tri.size(), ft);
+          fclose(ft);
+        }
+      }
+      const double sph = (As > 0) ? pow(M_PI, 1.0/3.0)*pow(6.0*Vs, 2.0/3.0)/As : 0.0;
+      if (mesh.rank==0)
+        printf("%10.5f (%6d): 3D sharp: volume %.8e, area %.8e, sphericity %.6f, centre of mass y %.6f, rise velocity %.6f\n",
+               time, tstep, Vs, As, sph, Ys, Ws);
+    }
+    if (contactLineSlipWidth > 0.0) {
+      const dlong NF = mesh.Nelements*mesh.Nfaces;
+      memory<int> code(NF); mesh.o_EToB.copyTo(code, NF);
+      hlong nslip = 0;
+      for (dlong n=0;n<NF;++n) if (mesh.EToB[n]==1 && code[n]!=1) ++nslip;
+      comm.Allreduce(nslip, Comm::Sum);
+      if (mesh.rank==0) printf("%10.5f (%6d): contact line slip faces %lld\n", time, tstep, (long long)nslip);
+    }
+    if (levelSetMotion==2) {   // collective (Allreduce inside): all ranks, also without band elements
+      dlong eMax; const dfloat dloc = GradientDeviationLocal(eMax);
+      if (mesh.rank==0)
+        printf("%10.5f (%6d): transition gradient: max element ||grad phi|-1| %.4f (element %lld), local triggers %d\n",
+               time, tstep, dloc, (long long)eMax, NlocalTriggers);
+    }
     if (surfaceForceSubcell && sigma != 0.0) {
       memory<int> fl(mesh.Nelements); o_stFlag.copyTo(fl);
       hlong nf = 0; for (dlong e=0;e<mesh.Nelements;++e) nf += fl[e];
@@ -149,7 +304,10 @@ void mps_t::Report(dfloat time, int tstep){
            time, tstep, errL2, errL1H, area/areaExact, (long long)Nband, (long long)Ntotal,
            (long long)Nmarked, Nrebuilds, Nreinits, lastMassShift);
 
-  if (settings.compareSetting("OUTPUT TO FILE","TRUE")) {
+  int fileStride = 1;
+  settings.getSetting("OUTPUT FILE STRIDE", fileStride);
+  const bool writeFiles = (NreportCalls++ % std::max(1, fileStride) == 0);
+  if (settings.compareSetting("OUTPUT TO FILE","TRUE") && writeFiles) {
 
     // copy data back to host
     o_phi.copyTo(phi);
@@ -176,6 +334,30 @@ void mps_t::Report(dfloat time, int tstep){
                  {{"Pressure", hp}, {"Density", hrho}, {"Curvature", hk}});
     } else
       PlotFields(phi, U, elementMark, decayRate, std::string(fname));
+
+    // MPI: one .vtu per rank; rank 0 writes the .pvtu index of the frame (opened directly by ParaView)
+    if (mesh.size > 1 && mesh.rank == 0) {
+      sprintf(fname, "%s_%04d.pvtu", name.c_str(), frame-1);
+      FILE *fp = fopen(fname, "w");
+      if (fp) {
+        const std::string base = name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/')+1);
+        fprintf(fp, "<?xml version=\"1.0\"?>\n<VTKFile type=\"PUnstructuredGrid\" version=\"0.1\" byte_order=\"BigEndian\">\n");
+        fprintf(fp, "  <PUnstructuredGrid GhostLevel=\"0\">\n    <PPoints>\n");
+        fprintf(fp, "      <PDataArray type=\"Float32\" NumberOfComponents=\"3\"/>\n    </PPoints>\n");
+        fprintf(fp, "    <PPointData Scalars=\"scalars\">\n");
+        fprintf(fp, "      <PDataArray type=\"Float32\" Name=\"LevelSet\"/>\n");
+        fprintf(fp, "      <PDataArray type=\"Float32\" Name=\"Velocity\" NumberOfComponents=\"3\"/>\n");
+        fprintf(fp, "      <PDataArray type=\"Int32\" Name=\"SubcellMark\"/>\n");
+        if (twoPhase)
+          for (const char* nm : {"Pressure", "Density", "Curvature"})
+            fprintf(fp, "      <PDataArray type=\"Float32\" Name=\"%s\"/>\n", nm);
+        fprintf(fp, "      <PDataArray type=\"Float32\" Name=\"DecayRate\"/>\n    </PPointData>\n");
+        for (int r=0;r<mesh.size;++r)
+          fprintf(fp, "    <Piece Source=\"%s_%04d_%04d.vtu\"/>\n", base.c_str(), r, frame-1);
+        fprintf(fp, "  </PUnstructuredGrid>\n</VTKFile>\n");
+        fclose(fp);
+      }
+    }
 
     // element data for detector calibration: centroid, decay exponent, mark, min|phi|
     sprintf(fname, "%s_%04d_%04d.elm", name.c_str(), mesh.rank, frame-1);

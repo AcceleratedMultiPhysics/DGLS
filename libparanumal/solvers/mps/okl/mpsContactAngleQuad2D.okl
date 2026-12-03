@@ -24,6 +24,12 @@ SOFTWARE.
 
 */
 
+// wall faces for the wall treatments: boundary flags listed in WALL BOUNDARY FLAGS (bit mask p_wallMask)
+#ifndef mpsIsWall
+#define mpsIsWall(bc) ((bc)>0 && (((p_wallMask)>>(bc))&1))
+#endif
+
+
 // Level set contact angle correction (CONTACT ANGLE MODEL LEVELSET).
 // In band elements of layers L0, L1 with a wall face (bc 1, 4, 5), along every line of nodes that
 // leaves the wall in the reference direction sigma (sigma = 0 at the wall, 2 at the opposite face):
@@ -57,7 +63,7 @@ SOFTWARE.
       if (n==0 && elementLayer[e] >= 0 && elementLayer[e] <= 1) {
         for (int f=0;f<p_Nfaces;++f) {
           const int bc = EToB[e*p_Nfaces+f];
-          if (!(bc==1 || bc==4 || bc==5)) continue;
+          if (!mpsIsWall(bc)) continue;
           for (int m=0;m<p_Nq;++m) {
             // wall node (i,j) and orientation of the inward line
             int iw, jw;

@@ -34,10 +34,13 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   comm = mesh.comm;
   settings = _settings;
 
-  LIBP_ABORT("mps: only quadrilateral meshes are supported for now",
-             mesh.elementType!=Mesh::QUADRILATERALS);
+  LIBP_ABORT("mps: only quadrilateral (2D) and hexahedral (3D) meshes are supported",
+             !((mesh.elementType==Mesh::QUADRILATERALS && mesh.dim==2) ||
+               mesh.elementType==Mesh::HEXAHEDRA));
 
   NVfields = mesh.dim;
+  NedgeFields = 2*mesh.dim;
+  NSfields = 2*mesh.dim*mesh.dim;
 
   dlong Nlocal = mesh.Nelements*mesh.Np;
   dlong Nhalo  = mesh.totalHaloPairs*mesh.Np;
@@ -97,11 +100,11 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   taperStart *= hmin;
   taperEnd   *= hmin;
   // clip value outside the band, above anything the band holds: a layer J element can
-  // lie up to ~(J+1) sqrt(2) h from the interface along a diagonal. (Clipping inside the
+  // lie up to ~(J+1) sqrt(dim) h from the interface along a diagonal. (Clipping inside the
   // band as well, to a plateau below the band depth, was tried: the kink it creates
   // costs more than the band edge jump.)
   settings.getSetting("BAND CLIP DISTANCE", bandClip);
-  if (bandClip < 0.0) bandClip = (bandLayers+2)*sqrt(2.0);
+  if (bandClip < 0.0) bandClip = (bandLayers+2)*sqrt((dfloat)mesh.dim);
   bandClip *= hmin;
   Nrebuilds = 0;
   NedgeCuts = 0;
@@ -137,11 +140,16 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   else                                                                    reinitMarkMode = 0;
   settings.getSetting("REINIT DETECTOR THRESHOLD", reinitDetectorOn);
   settings.getSetting("REINIT DETECTOR RELEASE THRESHOLD", reinitDetectorOff);
-  if      (settings.compareSetting("REINIT CUT ELEMENTS","KEEP"))      reinitPreserve = 1;
-  else if (settings.compareSetting("REINIT CUT ELEMENTS","NORMALIZE")) reinitPreserve = 2;
-  else                                                                  reinitPreserve = 0;
   settings.getSetting("REINIT GRADIENT TOLERANCE", reinitTolerance);
   settings.getSetting("REINIT CHECK INTERVAL", reinitCheckInterval);
+  settings.getSetting("REINIT LOCAL TOLERANCE", reinitLocalTolerance);
+  {
+    dfloat thickness = 3.0;
+    settings.getSetting("PROPERTY THICKNESS", thickness);
+    reinitLocalEps = thickness*hmin/mesh.N;
+  }
+  lastLocalDeviation = 0.0;
+  NlocalTriggers = 0;
   if (reinitCheckInterval < 1) reinitCheckInterval = 1;
   massCorrection = settings.compareSetting("MASS CORRECTION","TRUE") ? 1 : 0;
   massTarget = 0.0;
@@ -161,6 +169,21 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   o_Qmin  = platform.malloc<dfloat>((mesh.Nelements+mesh.totalHaloPairs)*2);
   o_Qprev = platform.malloc<dfloat>((Nlocal+Nhalo)*2);
   o_EToE  = platform.malloc<hlong>(mesh.EToE);
+  {
+    // coordinates of the halo elements (EToE points to them at indices >= Nelements)
+    const dlong NeT = mesh.Nelements+mesh.totalHaloPairs;
+    memory<dfloat> xh(NeT*mesh.Np, 0.0), yh(NeT*mesh.Np, 0.0), zh(NeT*mesh.Np, 0.0);
+    EXh.malloc(NeT*mesh.Nverts); EYh.malloc(NeT*mesh.Nverts); EZh.malloc(NeT*mesh.Nverts);
+    for (dlong n=0;n<mesh.Nelements*mesh.Np;++n) {
+      xh[n] = mesh.x[n]; yh[n] = mesh.y[n]; zh[n] = (mesh.dim==3) ? mesh.z[n] : 0.0;
+    }
+    for (dlong n=0;n<mesh.Nelements*mesh.Nverts;++n) {
+      EXh[n] = mesh.EX[n]; EYh[n] = mesh.EY[n]; EZh[n] = (mesh.dim==3) ? mesh.EZ[n] : 0.0;
+    }
+    mesh.halo.Exchange(xh, mesh.Np); mesh.halo.Exchange(yh, mesh.Np); mesh.halo.Exchange(zh, mesh.Np);
+    mesh.halo.Exchange(EXh, mesh.Nverts); mesh.halo.Exchange(EYh, mesh.Nverts); mesh.halo.Exchange(EZh, mesh.Nverts);
+    o_xh = platform.malloc<dfloat>(xh); o_yh = platform.malloc<dfloat>(yh); o_zh = platform.malloc<dfloat>(zh);
+  }
   {
     memory<int> m(mesh.Nelements);
     for (dlong e=0;e<mesh.Nelements;++e) m[e] = (reinitMarkMode==1) ? 1 : 0;
@@ -195,14 +218,24 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   mesh.Vandermonde1D(mesh.N, mesh.gllz, V1D);
   linAlg_t::matrixInverse(mesh.Nq, V1D);
   invV1D = V1D;
-  o_invV1D = platform.malloc<dfloat>(V1D);
+  // device copy: invV followed by the constants of the detector fit, log k and the baseline
+  // b_k = k^-N / sqrt(sum_j j^-2N), k = 1..N (see mpsLevelSetDetectorQuad2D.okl)
+  memory<dfloat> detV1D(mesh.Nq*mesh.Nq + 2*mesh.Nq, 0.0);
+  for (int n=0;n<mesh.Nq*mesh.Nq;++n) detV1D[n] = V1D[n];
+  dfloat bsum = 0.0;
+  for (int k=1;k<mesh.Nq;++k) bsum += std::pow((dfloat)k, -2.0*mesh.N);
+  for (int k=1;k<mesh.Nq;++k) {
+    detV1D[mesh.Nq*mesh.Nq + k] = std::log((dfloat)k);
+    detV1D[mesh.Nq*mesh.Nq + mesh.Nq + k] = std::pow((dfloat)k, -1.0*mesh.N)/std::sqrt(bsum);
+  }
+  o_invV1D = platform.malloc<dfloat>(detV1D);
 
   o_gllw = platform.malloc<dfloat>(mesh.gllw);
 
   subcellOrder = settings.compareSetting("SUBCELL RECONSTRUCTION","MUSCL") ? 2 : 1;
 
-  edgeTraceHalo = mesh.HaloTraceSetup(4);
-  o_phiEdge = platform.malloc<dfloat>((Nlocal+Nhalo)*4);
+  edgeTraceHalo = mesh.HaloTraceSetup(NedgeFields);
+  o_phiEdge = platform.malloc<dfloat>((Nlocal+Nhalo)*NedgeFields);
   o_EToF = platform.malloc<int>(mesh.EToF);
 
   mesh.MassMatrixKernelSetup(1); // mass matrix operator
@@ -214,6 +247,23 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   std::string dataFileName;
   settings.getSetting("DATA FILE", dataFileName);
   kernelInfo["includes"] += dataFileName;
+
+  // wall faces for the wall treatments (WALL BOUNDARY FLAGS, digits) and the contact points per element
+  {
+    // digits without blanks (settings values end at the first blank)
+    const std::string flags = settings.getSetting("WALL BOUNDARY FLAGS");
+    wallMask = 0;
+    for (char ch : flags) if (ch>='1' && ch<='9') wallMask |= 1<<(ch-'0');
+    const std::string sflags = settings.getSetting("SYMMETRY BOUNDARY FLAGS");
+    symMask = 0;
+    for (char ch : sflags) if (ch>='1' && ch<='9') symMask |= 1<<(ch-'0');
+    LIBP_ABORT("mps: a boundary flag is listed both in WALL BOUNDARY FLAGS and SYMMETRY BOUNDARY FLAGS", wallMask & symMask);
+  }
+  NcontactPts = (mesh.dim==3) ? 2*mesh.Nq : 1;
+  if (mesh.rank==0) printf("mps: wall treatments on boundary flags [%s], symmetry planes [%s]\n", settings.getSetting("WALL BOUNDARY FLAGS").c_str(), settings.getSetting("SYMMETRY BOUNDARY FLAGS").c_str());
+  kernelInfo["defines/" "p_wallMask"]= wallMask;
+  kernelInfo["defines/" "p_symMask"]= symMask;
+  kernelInfo["defines/" "p_NcontactPts"]= NcontactPts;
 
   kernelInfo["defines/" "p_NVfields"]= NVfields;
   kernelInfo["defines/" "p_blockSize"]= 256;
@@ -258,10 +308,10 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   reinitBoundKernel       = platform.buildKernel(fileName, "mpsReinitBound", kernelInfo);
   wallContactPointsKernel = platform.buildKernel(fileName, "mpsWallContactPoints", kernelInfo);
 
-  reinitPreserveKernel = platform.buildKernel(fileName, "mpsReinitPreserveCut" + suffix, kernelInfo);
 
   fileName   = oklFilePrefix + "mpsGradientDeviation" + suffix + oklFileSuffix;
   gradientDeviationKernel = platform.buildKernel(fileName, "mpsGradientDeviation" + suffix, kernelInfo);
+  gradientDeviationLocalKernel = platform.buildKernel(fileName, "mpsGradientDeviationLocal" + suffix, kernelInfo);
 
   fileName   = oklFilePrefix + "mpsMass" + oklFileSuffix;
   massIntegralsKernel = platform.buildKernel(fileName, "mpsMassIntegrals", kernelInfo);

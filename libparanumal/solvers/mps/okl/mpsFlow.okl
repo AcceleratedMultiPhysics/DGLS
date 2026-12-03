@@ -120,6 +120,7 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
                         const dfloat sRho0,
                         const dfloat gx,
                         const dfloat gy,
+                        const dfloat gz,
                         @restrict dfloat * rhs){
   for(dlong e=0;e<Nelements;++e;@outer(0)){
     for(int n=0;n<p_Np;++n;@inner(0)){
@@ -134,7 +135,7 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
         if (a2 != 0.0) r += a2*N1[id];
         if (a3 != 0.0) r += a3*N2[id];
         r += V[id] + Fst[id]*irho - (irho - sRho0)*GP[id];
-        r += (fld==0) ? gx : gy;
+        r += (fld==0) ? gx : ((fld==1) ? gy : gz);
         rhs[id] = r;
       }
     }
@@ -144,6 +145,7 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
 // Modal filter of a vector field (Fischer & Mullen type): U <- F U with the tensor 1D filter
 // F = V diag(sigma) V^{-1} applied along r and s; sigma_k = 1 - alpha ((k-kc)/(N-kc))^2 for
 // k > kc, 1 otherwise (the filter matrix is built on the host).
+#if p_dim==2
 @kernel void mpsFilterQuad2D(const dlong Nelements,
                              @restrict const dfloat * F,
                              @restrict dfloat * U){
@@ -221,3 +223,103 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
     }
   }
 }
+#endif
+
+#if p_dim==3
+// Modal filter of a vector field on hexahedra (see mpsFilterQuad2D): U <- F U along r, s and t
+@kernel void mpsFilterHex3D(const dlong Nelements,
+                            @restrict const dfloat * F,
+                            @restrict dfloat * U){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    @shared dfloat s_F[p_Nq][p_Nq];
+    @shared dfloat s_u[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_t[p_Nq][p_Nq][p_Nq];
+    for (int fld=0;fld<p_NVfields;++fld) {
+      for(int k=0;k<p_Nq;++k;@inner(2)){
+        for(int j=0;j<p_Nq;++j;@inner(1)){
+          for(int i=0;i<p_Nq;++i;@inner(0)){
+            if (fld==0 && k==0) s_F[j][i] = F[j*p_Nq+i];
+            s_u[k][j][i] = U[e*p_Np*p_NVfields + fld*p_Np + k*p_Nq*p_Nq + j*p_Nq + i];
+          }
+        }
+      }
+      for(int k=0;k<p_Nq;++k;@inner(2)){
+        for(int j=0;j<p_Nq;++j;@inner(1)){
+          for(int i=0;i<p_Nq;++i;@inner(0)){
+            dfloat t = 0.0;
+            for (int m=0;m<p_Nq;++m) t += s_F[i][m]*s_u[k][j][m];
+            s_t[k][j][i] = t;
+          }
+        }
+      }
+      for(int k=0;k<p_Nq;++k;@inner(2)){
+        for(int j=0;j<p_Nq;++j;@inner(1)){
+          for(int i=0;i<p_Nq;++i;@inner(0)){
+            dfloat t = 0.0;
+            for (int m=0;m<p_Nq;++m) t += s_F[j][m]*s_t[k][m][i];
+            s_u[k][j][i] = t;
+          }
+        }
+      }
+      for(int k=0;k<p_Nq;++k;@inner(2)){
+        for(int j=0;j<p_Nq;++j;@inner(1)){
+          for(int i=0;i<p_Nq;++i;@inner(0)){
+            dfloat t = 0.0;
+            for (int m=0;m<p_Nq;++m) t += s_F[k][m]*s_u[m][j][i];
+            U[e*p_Np*p_NVfields + fld*p_Np + k*p_Nq*p_Nq + j*p_Nq + i] = t;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Surface force gradient on the GLL subcell nodes for thin structures on hexahedra (see mpsSurfaceForceSubcellQuad2D)
+@kernel void mpsSurfaceForceSubcellHex3D(const dlong Nelements,
+                                         const dfloat kThr,
+                                         @restrict const dfloat * vgeo,
+                                         @restrict const dfloat * gllz,
+                                         @restrict const dfloat * kappa,
+                                         @restrict const dfloat * G,
+                                         @restrict dfloat * GH,
+                                         @restrict int * flag){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    @shared dfloat s_G[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_r[p_Nq];
+    @shared int s_on[1];
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          s_G[k][j][i] = G[e*p_Np + k*p_Nq*p_Nq + j*p_Nq + i];
+          if (k==0 && j==0) s_r[i] = gllz[i];
+          if (i==0 && j==0 && k==0) {
+            int on = 0;
+            for (int n=0;n<p_Np;++n) if (fabs(kappa[e*p_Np+n]) > kThr) on = 1;
+            s_on[0] = on; flag[e] = on;
+          }
+        }
+      }
+    }
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (s_on[0]) {
+            const int il = (i>0) ? i-1 : i, ir = (i<p_Nq-1) ? i+1 : i;
+            const int jl = (j>0) ? j-1 : j, jr = (j<p_Nq-1) ? j+1 : j;
+            const int kl = (k>0) ? k-1 : k, kr = (k<p_Nq-1) ? k+1 : k;
+            const dfloat Gr = (s_G[k][j][ir] - s_G[k][j][il])/(s_r[ir] - s_r[il]);
+            const dfloat Gs = (s_G[k][jr][i] - s_G[k][jl][i])/(s_r[jr] - s_r[jl]);
+            const dfloat Gt = (s_G[kr][j][i] - s_G[kl][j][i])/(s_r[kr] - s_r[kl]);
+            const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+            const dlong gbase = e*p_Np*p_Nvgeo + n;
+            const dlong id = e*p_Np*p_NVfields + n;
+            GH[id + 0*p_Np] = vgeo[gbase+p_Np*p_RXID]*Gr + vgeo[gbase+p_Np*p_SXID]*Gs + vgeo[gbase+p_Np*p_TXID]*Gt;
+            GH[id + 1*p_Np] = vgeo[gbase+p_Np*p_RYID]*Gr + vgeo[gbase+p_Np*p_SYID]*Gs + vgeo[gbase+p_Np*p_TYID]*Gt;
+            GH[id + 2*p_Np] = vgeo[gbase+p_Np*p_RZID]*Gr + vgeo[gbase+p_Np*p_SZID]*Gs + vgeo[gbase+p_Np*p_TZID]*Gt;
+          }
+        }
+      }
+    }
+  }
+}
+#endif

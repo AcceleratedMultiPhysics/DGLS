@@ -130,14 +130,13 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "Elements solved with subcell differences during reinitialization",
              {"NONE", "ALL", "DETECTOR"});
 
-  newSetting("REINIT CUT ELEMENTS",
-             "REINITIALIZE",
-             "Treatment of interface (cut) elements: reinitialize, keep phi, or phi/|grad phi|",
-             {"REINITIALIZE", "KEEP", "NORMALIZE"});
-
   newSetting("REINIT GRADIENT TOLERANCE",
              "0.2",
              "Reinitialize when the mean ||grad phi|-1| in the two innermost layers exceeds this (0: off)");
+
+  newSetting("REINIT LOCAL TOLERANCE",
+             "0",
+             "Also reinitialize when, in any band element, the mean ||grad phi|-1| over the nodes inside the property transition exceeds this (subcell-marked elements excluded; 0: off)");
 
   newSetting("REINIT CHECK INTERVAL",
              "10",
@@ -173,6 +172,7 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("SURFACE TENSION", "0.0", "Surface tension coefficient");
   newSetting("GRAVITY X", "0.0", "Body force per unit mass, x");
   newSetting("GRAVITY Y", "0.0", "Body force per unit mass, y");
+  newSetting("GRAVITY Z", "0.0", "Body force per unit mass, z (3D)");
 
   newSetting("PROPERTY THICKNESS",
              "3.0",
@@ -213,6 +213,18 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("SURFACE FORCE SUBCELL THRESHOLD",
              "0.25",
              "Fraction of the curvature limit above which an element uses the subcell surface force");
+
+  newSetting("CONTACT LINE SLIP WIDTH",
+             "0",
+             "Local free slip at contact lines on no-slip walls (flag 1): wall faces with min |phi| below this width, in multiples of the property half-width eps, are treated as slip walls for the step (IPDG velocity only; 0: off)");
+
+  newSetting("WALL BOUNDARY FLAGS",
+             "1456",
+             "Boundary flags of the faces that get the wall treatments, written as digits without blanks (e.g. 145) (contact angle mirror and model, local wall reinitialization and its ghost condition); flags not listed, e.g. slip planes of symmetry, are left alone. Local slip at contact lines acts on flag 1 only");
+
+  newSetting("SYMMETRY BOUNDARY FLAGS",
+             "0",
+             "Boundary flags of symmetry planes, digits without blanks (0: none): the least squares curvature fits the mirror images of the nodes there (weight 1, 90 degree angle); the wall treatments are not applied");
 
   newSetting("WALL REINITIALIZATION",
              "FALSE",
@@ -328,6 +340,15 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
 
   newSetting("OUTPUT FILE NAME",
              "mps");
+
+  newSetting("OUTPUT INTERFACE",
+             "FALSE",
+             "3D: write the zero level triangles (tetrahedra of the GLL subcells) at every output to <name>_<rank>_<k>.tri",
+             {"TRUE", "FALSE"});
+
+  newSetting("OUTPUT FILE STRIDE",
+             "1",
+             "Write the field files at every k-th output only (the log is printed at every output)");
 }
 
 void mpsSettings_t::report() {
@@ -357,8 +378,8 @@ void mpsSettings_t::report() {
     reportSetting("REINIT DISTANCE");
     reportSetting("REINIT CFL NUMBER");
     reportSetting("REINIT SUBCELL MARKING");
-    reportSetting("REINIT CUT ELEMENTS");
     reportSetting("REINIT GRADIENT TOLERANCE");
+    reportSetting("REINIT LOCAL TOLERANCE");
     reportSetting("REINIT CHECK INTERVAL");
     reportSetting("MASS CORRECTION");
     reportSetting("REINIT DETECTOR THRESHOLD");
@@ -373,6 +394,7 @@ void mpsSettings_t::report() {
       reportSetting("SURFACE TENSION");
       reportSetting("GRAVITY X");
       reportSetting("GRAVITY Y");
+      reportSetting("GRAVITY Z");
       reportSetting("PROPERTY THICKNESS");
       reportSetting("DENSITY INTERPOLATION");
       reportSetting("CURVATURE WALL MIRROR");
@@ -385,6 +407,9 @@ void mpsSettings_t::report() {
       reportSetting("VISCOUS TREATMENT");
       reportSetting("IMPLICIT VISCOUS TOLERANCE");
       reportSetting("IMPLICIT VISCOUS MAX ITERATIONS");
+      reportSetting("CONTACT LINE SLIP WIDTH");
+      reportSetting("WALL BOUNDARY FLAGS");
+      reportSetting("SYMMETRY BOUNDARY FLAGS");
       reportSetting("WALL REINITIALIZATION");
       reportSetting("WALL REINITIALIZATION INTERVAL");
       reportSetting("WALL REINITIALIZATION RELAXATION");
@@ -406,6 +431,8 @@ void mpsSettings_t::report() {
     reportSetting("INTERFACE THICKNESS");
     reportSetting("OUTPUT INTERVAL");
     reportSetting("OUTPUT TO FILE");
+    reportSetting("OUTPUT FILE STRIDE");
+    reportSetting("OUTPUT INTERFACE");
     reportSetting("OUTPUT FILE NAME");
   }
 }

@@ -73,6 +73,8 @@ public:
   dfloat dt;
 
   int NVfields;            // number of velocity components
+  int NedgeFields;         // subcell edge states: left/right per reference direction (2*dim)
+  int NSfields;            // viscous stress fields mu grad u and grad u (2*dim*dim)
   dfloat hmin;             // minimum element characteristic length
 
   ogs::halo_t phiTraceHalo;
@@ -99,9 +101,8 @@ public:
   deviceMemory<dfloat> o_gllw;    // GLL weights = subcell widths in reference space
   int subcellOrder;               // 1 = piecewise constant, 2 = MUSCL (minmod)
 
-  // reconstructed subcell edge states, element-major with 4 fields:
-  //  0: left edge in r (face 3), 1: right edge in r (face 1),
-  //  2: left edge in s (face 0), 3: right edge in s (face 2)
+  // reconstructed subcell edge states, element-major with NedgeFields fields:
+  //  0/1: left/right edge in r, 2/3: in s, 4/5: in t (hexahedra)
   // unmarked elements store their nodal values (the DG trace)
   deviceMemory<dfloat> o_phiEdge;
   ogs::halo_t edgeTraceHalo;
@@ -135,15 +136,17 @@ public:
   dfloat reinitCFL;
   int reinitMarkMode;      // 0 none, 1 all, 2 detector on u, v every pseudo step
   dfloat reinitDetectorOn, reinitDetectorOff;
-  int reinitPreserve;      // cut elements: 0 reinitialized, 1 kept, 2 normalized
   dfloat reinitTolerance;  // adaptive trigger: reinitialize when the mean ||grad phi|-1| in L0,L1 exceeds this
+  dfloat reinitLocalTolerance; // local trigger: reinitialize when max over band elements of the transition-node mean ||grad phi|-1| exceeds this
+  dfloat reinitLocalEps;       // half width of the property transition used by the local trigger
+  dfloat lastLocalDeviation;   // last value of the local measure (report)
+  int NlocalTriggers;          // reinitializations started by the local trigger
   int reinitCheckInterval; // steps between adaptive checks
   int massCorrection;      // restore the enclosed area after each reinitialization
   dfloat massTarget;       // enclosed (smoothed Heaviside) area to restore
   dfloat lastMassShift;
-  kernel_t gradientDeviationKernel, massIntegralsKernel, massShiftKernel;
+  kernel_t gradientDeviationKernel, gradientDeviationLocalKernel, massIntegralsKernel, massShiftKernel;
   deviceMemory<dfloat> o_gradDev, o_massVL;
-  kernel_t reinitPreserveKernel;
   static constexpr int Nhist = 4;
   ogs::halo_t reinitTraceHalo;
   deviceMemory<dfloat> o_Q, o_Qrhs, o_Qres, o_Qhist, o_phi0, o_arrival;
@@ -155,6 +158,10 @@ public:
   kernel_t reinitElementMinKernel, reinitBoundKernel;
   deviceMemory<dfloat> o_Qmin, o_Qprev;
   deviceMemory<hlong> o_EToE;
+  // MPI: node coordinates and element vertices including the halo elements (neighbour data of the LSQ curvature
+  // and of the band activation)
+  deviceMemory<dfloat> o_xh, o_yh, o_zh;
+  memory<dfloat> EXh, EYh, EZh;
   kernel_t levelSetInitialKernel;
 
   // two-phase flow: libParanumal ins operators and solvers (JCP 2019 splitting, eq. 17)
@@ -163,7 +170,7 @@ public:
   int levelSetMotion;      // 0 prescribed, 1 static, 2 flow velocity
   insSettings_t flowSettings;
   ins_t flow;
-  dfloat rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY;
+  dfloat rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY, gravZ;
   dfloat rho0, nu0;        // constant density and viscosity of the split operators
   dfloat propertyEps;      // property transition half width
   dfloat kappaMax;         // curvature limit
@@ -194,20 +201,33 @@ public:
   deviceMemory<dfloat> o_Uhist, o_Nhist;   // 3 levels each, NVfields
   deviceMemory<dfloat> o_pPrev, o_pTilde, o_Pnew;
   deviceMemory<dfloat> o_GP, o_Visc, o_Fst, o_gradPhi, o_Utilde, o_Ustar, o_flowRhs, o_rhsP;
-  deviceMemory<dfloat> o_S8;               // mu grad u and grad u (8 fields)
+  deviceMemory<dfloat> o_S8;               // mu grad u and grad u (NSfields fields)
   deviceMemory<dfloat> o_gradMu;
   ogs::halo_t s8TraceHalo;
   kernel_t propertiesKernel, flowRhsKernel, combine3Kernel, normalizeKernel, surfaceForceKernel;
   kernel_t viscousGradKernel, viscousDivKernel, curvatureKernel, curvatureLSQKernel;
   kernel_t contactAngleKernel;
+  // local slip at contact lines: original mesh and u/v solver boundary flags, slip width (absolute)
+  kernel_t contactLineSlipKernel;
+  deviceMemory<int> o_EToB0, o_EToBu0, o_EToBv0, o_EToBw0;
+  dfloat contactLineSlipWidth = 0.0;
+  dlong NslipFaces = 0;
+  void ContactLineSlip();
   kernel_t wallBlendKernel;
   kernel_t surfaceForceSubcellKernel;
   int surfaceForceSubcell=0;
   dfloat surfaceForceSubcellThr=0;
   deviceMemory<int> o_stFlag;
   kernel_t wallContactPointsKernel;
+  memory<dlong> wallNodeIds;          // volume ids of the nodes on wall faces (contact distance of the ghost condition)
+  memory<dfloat> contactDistH;
+  deviceMemory<dfloat> o_contactDist; // per node: distance to the nearest contact point of any rank (wall nodes only)
+  void ContactDistance();
   deviceMemory<dfloat> o_contactPts;   // per element: contact point on a wall face (ghost condition of the reinitialization)
   int wallReinit, wallReinitInterval, NwallReinits=0;
+  int wallMask = 0;                   // bit b set: faces with boundary flag b get the wall treatments
+  int symMask = 0;                    // bit b set: faces with boundary flag b are symmetry planes (curvature mirror)
+  int NcontactPts = 1;                // contact points stored per element (3D: zeros along the wall face grid lines)
   dfloat wallReinitRelax;
   int reinitGhostWall=0;              // contact angle ghost condition in the reinitialization
   deviceMemory<dfloat> o_wallDist;     // nodal distance to the nearest wall
@@ -222,7 +242,8 @@ public:
   deviceMemory<dfloat> o_gllz;
   int curvatureLSQ;        // 1: least squares patch fit curvature
   dfloat curvatureNbrWeight;
-  int NiterU, NiterV, NiterP;
+  int NreportCalls=0;                 // OUTPUT FILE STRIDE counter
+  int NiterU, NiterV, NiterW=0, NiterP;
   dfloat lsFlowT0, lsFlowDt;       // flow step the level set is advanced over
   int NlsSubsteps;
 
@@ -262,7 +283,7 @@ public:
   // implicit variable viscosity: FGMRES on (gamma - nu0 Lap - V) U = f, preconditioned by the nu0 Helmholtz solve
   int viscousImplicit=0, viscousImplicitMaxIt=20, NiterVisc=0;
   dfloat viscousImplicitTol=1e-6, viscousImplicitRes=0;
-  linearSolver_t<dfloat> precULinearSolver, precVLinearSolver;
+  linearSolver_t<dfloat> precULinearSolver, precVLinearSolver, precWLinearSolver;
   deviceMemory<dfloat> o_gmV, o_gmZ, o_gmW;
   void PrecVelocitySolve(deviceMemory<dfloat>& o_rhs, deviceMemory<dfloat>& o_out, const dfloat gamma, const dfloat T);
   void ImplicitViscousSolve(deviceMemory<dfloat>& o_Uc, const dfloat gamma, const dfloat T);
@@ -299,6 +320,8 @@ public:
 
   // mean ||grad phi| - 1| over layers L0 and L1 (global, wJ weighted)
   dfloat GradientDeviation();
+  dfloat GradientDeviationLocal(dlong& eMax);
+  bool ReinitTriggered(const int tstep, const dfloat time);
 
   // enclosed area and interface length (smoothed) after shifting band phi by s
   void MassIntegrals(const dfloat s, dfloat& V, dfloat& Lint);

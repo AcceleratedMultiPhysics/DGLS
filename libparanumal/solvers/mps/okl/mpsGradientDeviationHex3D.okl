@@ -1,0 +1,148 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// |grad phi| at node (i,j,k) of element e from the shared nodal values (DG derivative)
+dfloat mpsGradNormHex(const dlong e, const int i, const int j, const int k,
+                      const dfloat *vgeo, dfloat s_D[p_Nq][p_Nq], dfloat s_p[p_Nq][p_Nq][p_Nq]){
+  dfloat dr = 0.0, ds = 0.0, dt = 0.0;
+  for(int n=0;n<p_Nq;++n){
+    dr += s_D[i][n]*s_p[k][j][n];
+    ds += s_D[j][n]*s_p[k][n][i];
+    dt += s_D[k][n]*s_p[n][j][i];
+  }
+  const dlong gbase = e*p_Np*p_Nvgeo + k*p_Nq*p_Nq + j*p_Nq + i;
+  const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID], rz = vgeo[gbase+p_Np*p_RZID];
+  const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID], sz = vgeo[gbase+p_Np*p_SZID];
+  const dfloat tx = vgeo[gbase+p_Np*p_TXID], ty = vgeo[gbase+p_Np*p_TYID], tz = vgeo[gbase+p_Np*p_TZID];
+  const dfloat gx = rx*dr + sx*ds + tx*dt, gy = ry*dr + sy*ds + ty*dt, gz = rz*dr + sz*ds + tz*dt;
+  return sqrt(gx*gx + gy*gy + gz*gz);
+}
+
+// per band element in layers 0 and 1: sum of wJ ||grad phi| - 1| and of wJ (see mpsGradientDeviationQuad2D.okl)
+@kernel void mpsGradientDeviationHex3D(const dlong Nlist,
+                                       @restrict const  dlong  *  list,
+                                       @restrict const  int    *  elementLayer,
+                                       @restrict const  dfloat *  vgeo,
+                                       @restrict const  dfloat *  wJ,
+                                       @restrict const  dfloat *  D,
+                                       @restrict const  dfloat *  phi,
+                                       @restrict dfloat *  dev){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_p[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_dev[p_Np];
+    @shared dfloat s_w[p_Np];
+
+    const dlong e = list[l];
+    const int lay = elementLayer[e];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0) s_D[j][i] = D[j*p_Nq+i];
+          s_p[k][j][i] = phi[e*p_Np + k*p_Nq*p_Nq + j*p_Nq + i];
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dfloat g = mpsGradNormHex(e, i, j, k, vgeo, s_D, s_p);
+          const dfloat w = (lay >= 0 && lay <= 1) ? wJ[e*p_Np + n] : 0.0;
+          s_dev[n] = w*fabs(g - 1.0);
+          s_w[n] = w;
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (i==0 && j==0 && k==0) {
+            dfloat sd = 0.0, sw = 0.0;
+            for (int n=0;n<p_Np;++n) { sd += s_dev[n]; sw += s_w[n]; }
+            dev[2*l+0] = sd;
+            dev[2*l+1] = sw;
+          }
+        }
+      }
+    }
+  }
+}
+
+// local reinitialization trigger (see mpsGradientDeviationLocalQuad2D)
+@kernel void mpsGradientDeviationLocalHex3D(const dlong Nlist,
+                                            @restrict const  dlong  *  list,
+                                            @restrict const  int    *  elementMark,
+                                            const dfloat eps,
+                                            @restrict const  dfloat *  vgeo,
+                                            @restrict const  dfloat *  wJ,
+                                            @restrict const  dfloat *  D,
+                                            @restrict const  dfloat *  phi,
+                                            @restrict dfloat *  dev){
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_p[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_dev[p_Np];
+    @shared dfloat s_w[p_Np];
+    const dlong e = list[l];
+    const int marked = elementMark[e];
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0) s_D[j][i] = D[j*p_Nq+i];
+          s_p[k][j][i] = phi[e*p_Np + k*p_Nq*p_Nq + j*p_Nq + i];
+        }
+      }
+    }
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dfloat g = mpsGradNormHex(e, i, j, k, vgeo, s_D, s_p);
+          const dfloat w = (!marked && fabs(s_p[k][j][i]) < eps) ? wJ[e*p_Np + n] : 0.0;
+          s_dev[n] = w*fabs(g - 1.0);
+          s_w[n] = w;
+        }
+      }
+    }
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (i==0 && j==0 && k==0) {
+            dfloat sd = 0.0, sw = 0.0;
+            for (int n=0;n<p_Np;++n) { sd += s_dev[n]; sw += s_w[n]; }
+            dev[l] = (sw > 0.0) ? sd/sw : 0.0;
+          }
+        }
+      }
+    }
+  }
+}

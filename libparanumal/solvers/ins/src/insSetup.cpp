@@ -531,8 +531,8 @@ void ins_t::Setup(platform_t& _platform, mesh_t& _mesh,
     printf("ins: divergence/continuity penalty zeta_D = %g, zeta_C = %g (%s)\n", penaltyDiv, penaltyCont,
            penaltyOn ? "on" : "off");
   if (penaltyOn) {
-    LIBP_ABORT("ins: divergence/continuity penalty is implemented for Quad2D only",
-               !(mesh.elementType==Mesh::QUADRILATERALS && mesh.dim==2));
+    LIBP_ABORT("ins: divergence/continuity penalty is implemented for Quad2D and Hex3D only",
+               !((mesh.elementType==Mesh::QUADRILATERALS && mesh.dim==2) || mesh.elementType==Mesh::HEXAHEDRA));
     o_penSpeed = platform.malloc<dfloat>(mesh.Nelements+mesh.totalHaloPairs);
     o_penTauD  = platform.malloc<dfloat>(mesh.Nelements+mesh.totalHaloPairs);
     fileName = oklFilePrefix + "insPenalty" + suffix + oklFileSuffix;

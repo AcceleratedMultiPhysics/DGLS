@@ -1,0 +1,123 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+dfloat minmod(const dfloat a, const dfloat b){
+  if (a*b <= 0.0) return 0.0;
+  return (fabs(a) < fabs(b)) ? a : b;
+}
+
+// limited slope along one reference direction for subcell c of Nq (see mpsLevelSetReconstructQuad2D.okl);
+// phiL/phiR are the in-element neighbours (c>0, c<Nq-1), faceL/faceR the local faces at c=0 and c=Nq-1
+// and fnL/fnR the face node index of this node on them
+dfloat mpsSubcellSlope(const dlong e, const int c, const dfloat phin, const dfloat phiL, const dfloat phiR,
+                       const int faceL, const int faceR, const int fn,
+                       const dfloat *w, const dlong *vmapP, const int *EToB, const int *elementLayer,
+                       const dfloat *phi){
+  dfloat dm = 0.0, dp = 0.0;
+  int ok = 1;
+  if (c>0) {
+    dm = (phin - phiL)/(0.5*(w[c-1] + w[c]));
+  } else {
+    const dlong sk = e*p_Nfp*p_Nfaces + faceL*p_Nfp + fn;
+    if (EToB[faceL+p_Nfaces*e]>0 || elementLayer[vmapP[sk]/p_Np]<0) ok = 0;
+    else dm = (phin - phi[vmapP[sk]])/w[0];
+  }
+  if (c<p_Nq-1) {
+    dp = (phiR - phin)/(0.5*(w[c] + w[c+1]));
+  } else {
+    const dlong sk = e*p_Nfp*p_Nfaces + faceR*p_Nfp + fn;
+    if (EToB[faceR+p_Nfaces*e]>0 || elementLayer[vmapP[sk]/p_Np]<0) ok = 0;
+    else dp = (phi[vmapP[sk]] - phin)/w[p_Nq-1];
+  }
+  return ok ? minmod(dm, dp) : 0.0;
+}
+
+// Subcell edge states for the level set on hexahedra (see mpsLevelSetReconstructQuad2D.okl):
+// nodal values in unmarked elements; minmod limited linear (p_subcellOrder==2) or constant
+// reconstruction on the GLL subcells of marked ones.
+// Output layout: phiEdge[e*Np*6 + fld*Np + n], fld 0/1: left/right edge in r, 2/3: in s, 4/5: in t.
+// Faces: r=-1/+1 are 4/2, s=-1/+1 are 1/3, t=-1/+1 are 0/5.
+@kernel void mpsLevelSetReconstructHex3D(const dlong Nlist,
+                                         @restrict const  dlong  *  list,
+                                         @restrict const  dfloat *  gllw,
+                                         @restrict const  int    *  elementMark,
+                                         @restrict const  dlong  *  vmapP,
+                                         @restrict const  int    *  EToB,
+                                         @restrict const  int    *  elementLayer,
+                                         @restrict const  dfloat *  phi,
+                                         @restrict dfloat *  phiEdge){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    const dlong e = list[l];
+
+    @shared dfloat s_w[p_Nq];
+    @shared dfloat s_phi[p_Nq][p_Nq][p_Nq];
+
+    const int mark = elementMark[e];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0 && j==0) s_w[i] = gllw[i];
+          s_phi[k][j][i] = phi[e*p_Np + k*p_Nq*p_Nq + j*p_Nq + i];
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dfloat phin = s_phi[k][j][i];
+
+          dfloat Lr = phin, Rr = phin, Ls = phin, Rs = phin, Lt = phin, Rt = phin;
+
+          if (mark && p_subcellOrder==2) {
+            const dfloat sr = mpsSubcellSlope(e, i, phin, (i>0) ? s_phi[k][j][i-1] : 0.0, (i<p_Nq-1) ? s_phi[k][j][i+1] : 0.0,
+                                              4, 2, k*p_Nq + j, s_w, vmapP, EToB, elementLayer, phi);
+            const dfloat ss = mpsSubcellSlope(e, j, phin, (j>0) ? s_phi[k][j-1][i] : 0.0, (j<p_Nq-1) ? s_phi[k][j+1][i] : 0.0,
+                                              1, 3, k*p_Nq + i, s_w, vmapP, EToB, elementLayer, phi);
+            const dfloat st = mpsSubcellSlope(e, k, phin, (k>0) ? s_phi[k-1][j][i] : 0.0, (k<p_Nq-1) ? s_phi[k+1][j][i] : 0.0,
+                                              0, 5, j*p_Nq + i, s_w, vmapP, EToB, elementLayer, phi);
+            Lr = phin - 0.5*s_w[i]*sr;  Rr = phin + 0.5*s_w[i]*sr;
+            Ls = phin - 0.5*s_w[j]*ss;  Rs = phin + 0.5*s_w[j]*ss;
+            Lt = phin - 0.5*s_w[k]*st;  Rt = phin + 0.5*s_w[k]*st;
+          }
+
+          const dlong base = e*p_Np*6 + n;
+          phiEdge[base + 0*p_Np] = Lr;
+          phiEdge[base + 1*p_Np] = Rr;
+          phiEdge[base + 2*p_Np] = Ls;
+          phiEdge[base + 3*p_Np] = Rs;
+          phiEdge[base + 4*p_Np] = Lt;
+          phiEdge[base + 5*p_Np] = Rt;
+        }
+      }
+    }
+  }
+}

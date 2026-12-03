@@ -85,3 +85,58 @@ SOFTWARE.
     }
   }
 }
+
+// local reinitialization trigger: per band element, the wJ-weighted mean of ||grad phi| - 1| over the
+// nodes inside the property transition |phi| < eps (where the gradient sets |grad mu| and |grad rho|);
+// zero for elements without such nodes and for subcell-marked elements (kinks, e.g. the centerline of a
+// thin skirt, where |grad phi| is ill-defined). The host takes the maximum over the band.
+@kernel void mpsGradientDeviationLocalQuad2D(const dlong Nlist,
+                                             @restrict const  dlong  *  list,
+                                             @restrict const  int    *  elementMark,
+                                             const dfloat eps,
+                                             @restrict const  dfloat *  vgeo,
+                                             @restrict const  dfloat *  wJ,
+                                             @restrict const  dfloat *  D,
+                                             @restrict const  dfloat *  phi,
+                                             @restrict dfloat *  dev){
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_p[p_Nq][p_Nq];
+    @shared dfloat s_dev[p_Nq][p_Nq];
+    @shared dfloat s_w[p_Nq][p_Nq];
+    const dlong e = list[l];
+    const int marked = elementMark[e];
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        s_D[j][i] = D[j*p_Nq+i];
+        s_p[j][i] = phi[e*p_Np + j*p_Nq + i];
+      }
+    }
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        dfloat dr = 0.0, ds = 0.0;
+        for(int n=0;n<p_Nq;++n){
+          dr += s_D[i][n]*s_p[j][n];
+          ds += s_D[j][n]*s_p[n][i];
+        }
+        const dlong gbase = e*p_Np*p_Nvgeo + j*p_Nq + i;
+        const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID];
+        const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID];
+        const dfloat gx = rx*dr + sx*ds, gy = ry*dr + sy*ds;
+        const dfloat w = (!marked && fabs(s_p[j][i]) < eps) ? wJ[e*p_Np + j*p_Nq + i] : 0.0;
+        s_dev[j][i] = w*fabs(sqrt(gx*gx + gy*gy) - 1.0);
+        s_w[j][i] = w;
+      }
+    }
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        if (i==0 && j==0) {
+          dfloat sd = 0.0, sw = 0.0;
+          for (int jj=0;jj<p_Nq;++jj)
+            for (int ii=0;ii<p_Nq;++ii) { sd += s_dev[jj][ii]; sw += s_w[jj][ii]; }
+          dev[l] = (sw > 0.0) ? sd/sw : 0.0;
+        }
+      }
+    }
+  }
+}

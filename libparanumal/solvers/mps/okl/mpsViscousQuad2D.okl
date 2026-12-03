@@ -24,6 +24,15 @@ SOFTWARE.
 
 */
 
+// wall faces for the wall treatments: boundary flags listed in WALL BOUNDARY FLAGS (bit mask p_wallMask)
+#ifndef mpsIsWall
+#define mpsIsWall(bc) ((bc)>0 && (((p_wallMask)>>(bc))&1))
+#endif
+#ifndef mpsIsSym
+#define mpsIsSym(bc) ((bc)>0 && (((p_symMask)>>(bc))&1))
+#endif
+
+
 
 // Explicit viscous remainder of the split viscous term (quads, 2D). With div u = 0,
 //   div( mu (grad u + grad u^T) ) = div(mu grad u) + (grad u)^T grad mu
@@ -48,6 +57,7 @@ SOFTWARE.
                                   const dfloat time,
                                   @restrict const  dfloat *  x,
                                   @restrict const  dfloat *  y,
+                                  @restrict const  dfloat *  z,
                                   const dfloat nu,
                                   @restrict const  dfloat *  mu,
                                   @restrict const  dfloat *  U,
@@ -294,154 +304,86 @@ void mpsFitBasis(const dfloat X, const dfloat Y, dfloat *b){
   b[6] = X*X*X; b[7] = X*X*Y; b[8] = X*Y*Y; b[9] = Y*Y*Y;
 }
 
-// least squares cubic fit of phi on element e (weight 1) and its face neighbours in the band (weight wNbr), with the
-// contact angle mirror at walls (wallMirror 1: shift -2 d cos(theta); 2: scaled with the element plane gradient;
-// 3: scaled with the contact point gradient). Coefficients a in the coordinates ((x-c0)/L, (y-c1)/L). Returns 1 on success.
-int mpsFitLSQ(const dlong e, const dlong Nelements, const long long int *EToE, const int *elementLayer,
-              const dfloat *x, const dfloat *y, const int *EToB, const dlong *vmapM, const dfloat *sgeo,
-              const int wallMirror, const dfloat cosTheta, const dfloat wMirror, const dfloat L, const dfloat wNbr,
-              const dfloat *phi, dfloat *a, dfloat *ctr){
-  dfloat xc = 0.0, yc = 0.0;
-  for (int m=0;m<p_Np;++m) { xc += x[e*p_Np+m]; yc += y[e*p_Np+m]; }
-  xc /= p_Np; yc /= p_Np;
-  ctr[0] = xc; ctr[1] = yc;
-
-  // normal equations [A^T A | A^T b]
-  dfloat M[p_Nfit][p_Nfit+1];
-  for (int r=0;r<p_Nfit;++r) for (int c=0;c<=p_Nfit;++c) M[r][c] = 0.0;
-  for (int f=-1;f<p_Nfaces;++f) {
-    dlong ee = e;
-    if (f>=0) {
-      const long long int eP = EToE[e*p_Nfaces+f];
-      if (eP < 0 || eP >= Nelements || elementLayer[eP] < 0) continue;
-      ee = (dlong) eP;
-    }
-    const dfloat wgt = (f>=0) ? wNbr : 1.0;
-    if (wgt <= 0.0) continue;
+// |grad phi| scale of the contact angle mirror shift (wallMirror 1: 1; 2: the element plane gradient; 3: the contact point
+// gradient), evaluated by one thread
+dfloat mpsMirrorScale(const dlong e, const dfloat *x, const dfloat *y, const int *EToB, const dlong *vmapM,
+                      const int wallMirror, const dfloat cosTheta, const dfloat L, const dfloat xc, const dfloat yc,
+                      const dfloat *phi){
+  // wallMirror == 2: scale the shift with the element's |grad phi| (least squares plane on the element
+  // nodes), so that d phi/dn = -|grad phi| cos(theta) also when phi is not a distance function
+  dfloat gscale = 1.0;
+  if (wallMirror == 2) {
+    dfloat sxp = 0.0, syp = 0.0, sxx = 0.0, syy = 0.0;
     for (int m=0;m<p_Np;++m) {
-      dfloat bb[p_Nfit];
-      mpsFitBasis((x[ee*p_Np+m]-xc)/L, (y[ee*p_Np+m]-yc)/L, bb);
-      const dfloat pv = phi[ee*p_Np+m];
-      for (int r=0;r<p_Nfit;++r) {
-        for (int c=0;c<p_Nfit;++c) M[r][c] += wgt*bb[r]*bb[c];
-        M[r][p_Nfit] += wgt*bb[r]*pv;
-      }
+      const dfloat Xm = (x[e*p_Np+m]-xc)/L, Ym = (y[e*p_Np+m]-yc)/L, pm = phi[e*p_Np+m];
+      sxp += Xm*pm; syp += Ym*pm; sxx += Xm*Xm; syy += Ym*Ym;
     }
+    const dfloat gx = sxp/sxx, gy = syp/syy;   // the GLL grid is symmetric: the normal matrix is diagonal
+    gscale = sqrt(gx*gx + gy*gy)/L;
+    gscale = (gscale < 0.5) ? 0.5 : ((gscale > 2.0) ? 2.0 : gscale);
   }
-  // wall faces: mirror images of the element's own nodes (weight wMirror), with values shifted so
-  // that d phi/dn = -cos(theta) on the fitted polynomial (theta = 90 degrees: plain mirror)
-  if (wallMirror) {
-    // wallMirror == 2: scale the shift with the element's |grad phi| (least squares plane on the element
-    // nodes), so that d phi/dn = -|grad phi| cos(theta) also when phi is not a distance function
-    dfloat gscale = 1.0;
-    if (wallMirror == 2) {
-      dfloat sxp = 0.0, syp = 0.0, sxx = 0.0, syy = 0.0;
-      for (int m=0;m<p_Np;++m) {
-        const dfloat Xm = (x[e*p_Np+m]-xc)/L, Ym = (y[e*p_Np+m]-yc)/L, pm = phi[e*p_Np+m];
-        sxp += Xm*pm; syp += Ym*pm; sxx += Xm*Xm; syy += Ym*Ym;
-      }
-      const dfloat gx = sxp/sxx, gy = syp/syy;   // the GLL grid is symmetric: the normal matrix is diagonal
-      gscale = sqrt(gx*gx + gy*gy)/L;
-      gscale = (gscale < 0.5) ? 0.5 : ((gscale > 2.0) ? 2.0 : gscale);
-    }
-    // wallMirror == 3: |grad phi| at the contact point from the wall trace alone. There
-    // grad phi = g(-cos(theta) n_w + sin(theta) t), so g = |d phi/ds|/sin(theta), with d phi/ds the derivative of
-    // the degree N interpolant of phi along the wall face at its zero (the normal derivative, which the mirror
-    // imposes, is not used). Without a zero on the face: at the face node with the smallest |phi|.
-    if (wallMirror == 3) {
-      const dfloat sinTheta = sqrt(fmax(1.0 - cosTheta*cosTheta, 1e-12));
-      int found = 0;
-      for (int f=0;f<p_Nfaces;++f) {
-        const int bcf = EToB[e*p_Nfaces+f];
-        if (!(bcf==1 || bcf==4 || bcf==5)) continue;
-        const dlong sk = e*p_Nfaces*p_Nfp + f*p_Nfp;
-        dfloat sN[p_Nfp], pN[p_Nfp];
-        const dlong id0 = vmapM[sk];
-        for (int i=0;i<p_Nfp;++i) {
-          const dlong idi = vmapM[sk+i];
-          sN[i] = sqrt((x[idi]-x[id0])*(x[idi]-x[id0]) + (y[idi]-y[id0])*(y[idi]-y[id0]));
-          pN[i] = phi[idi];
-        }
-        int ic = -1;
-        for (int i=0;i<p_Nfp-1;++i) if (pN[i]*pN[i+1] <= 0.0 && pN[i] != pN[i+1]) { ic = i; break; }
-        if (ic < 0 && found) continue;
-        dfloat sc;
-        if (ic >= 0) {
-          sc = sN[ic] - pN[ic]*(sN[ic+1]-sN[ic])/(pN[ic+1]-pN[ic]);
-        } else {
-          int im = 0;
-          for (int i=1;i<p_Nfp;++i) if (fabs(pN[i]) < fabs(pN[im])) im = i;
-          sc = sN[im];
-        }
-        // value and derivative of the interpolant at sc; Newton steps towards the zero if there is one
-        dfloat dp = 0.0;
-        for (int it=0; it<3; ++it) {
-          dfloat pv = 0.0; dp = 0.0;
-          for (int j=0;j<p_Nfp;++j) {
-            dfloat lj = 1.0, dlj = 0.0;
-            for (int m=0;m<p_Nfp;++m) if (m!=j) lj *= (sc-sN[m])/(sN[j]-sN[m]);
-            for (int k=0;k<p_Nfp;++k) {
-              if (k==j) continue;
-              dfloat t = 1.0/(sN[j]-sN[k]);
-              for (int m=0;m<p_Nfp;++m) if (m!=j && m!=k) t *= (sc-sN[m])/(sN[j]-sN[m]);
-              dlj += t;
-            }
-            pv += pN[j]*lj; dp += pN[j]*dlj;
-          }
-          if (ic < 0 || it == 2 || fabs(dp) < 1e-12) break;
-          sc -= pv/dp;
-          sc = (sc < sN[ic]) ? sN[ic] : ((sc > sN[ic+1]) ? sN[ic+1] : sc);
-        }
-        gscale = fabs(dp)/sinTheta;
-        gscale = (gscale < 0.5) ? 0.5 : ((gscale > 2.0) ? 2.0 : gscale);
-        if (ic >= 0) found = 1;
-      }
-    }
+  // wallMirror == 3: |grad phi| at the contact point from the wall trace alone. There
+  // grad phi = g(-cos(theta) n_w + sin(theta) t), so g = |d phi/ds|/sin(theta), with d phi/ds the derivative of
+  // the degree N interpolant of phi along the wall face at its zero (the normal derivative, which the mirror
+  // imposes, is not used). Without a zero on the face: at the face node with the smallest |phi|.
+  if (wallMirror == 3) {
+    const dfloat sinTheta = sqrt(fmax(1.0 - cosTheta*cosTheta, 1e-12));
+    int found = 0;
     for (int f=0;f<p_Nfaces;++f) {
       const int bcf = EToB[e*p_Nfaces+f];
-      if (!(bcf==1 || bcf==4 || bcf==5)) continue;   // walls only: no mirror on inflow/outflow faces
+      if (!mpsIsWall(bcf)) continue;
       const dlong sk = e*p_Nfaces*p_Nfp + f*p_Nfp;
-      const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
-      const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
-      const dlong idF = vmapM[sk];
-      const dfloat xf = x[idF], yf = y[idF];
-      for (int m=0;m<p_Np;++m) {
-        const dfloat xm = x[e*p_Np+m], ym = y[e*p_Np+m];
-        const dfloat dn = (xm-xf)*nx + (ym-yf)*ny;
-        dfloat bb[p_Nfit];
-        mpsFitBasis((xm-2.0*dn*nx-xc)/L, (ym-2.0*dn*ny-yc)/L, bb);
-        // mirror value for the contact angle theta (measured in the phi < 0 fluid):
-        // d phi/dn_w = -cos(theta) gives phi(Rx) = phi(x) - 2 d cos(theta), d = -dn >= 0
-        const dfloat pv = phi[e*p_Np+m] + 2.0*dn*gscale*cosTheta;
-        for (int r=0;r<p_Nfit;++r) {
-          for (int c=0;c<p_Nfit;++c) M[r][c] += wMirror*bb[r]*bb[c];
-          M[r][p_Nfit] += wMirror*bb[r]*pv;
-        }
+      dfloat sN[p_Nfp], pN[p_Nfp];
+      const dlong id0 = vmapM[sk];
+      for (int i=0;i<p_Nfp;++i) {
+        const dlong idi = vmapM[sk+i];
+        sN[i] = sqrt((x[idi]-x[id0])*(x[idi]-x[id0]) + (y[idi]-y[id0])*(y[idi]-y[id0]));
+        pN[i] = phi[idi];
       }
+      int ic = -1;
+      for (int i=0;i<p_Nfp-1;++i) if (pN[i]*pN[i+1] <= 0.0 && pN[i] != pN[i+1]) { ic = i; break; }
+      if (ic < 0 && found) continue;
+      dfloat sc;
+      if (ic >= 0) {
+        sc = sN[ic] - pN[ic]*(sN[ic+1]-sN[ic])/(pN[ic+1]-pN[ic]);
+      } else {
+        int im = 0;
+        for (int i=1;i<p_Nfp;++i) if (fabs(pN[i]) < fabs(pN[im])) im = i;
+        sc = sN[im];
+      }
+      // value and derivative of the interpolant at sc; Newton steps towards the zero if there is one
+      dfloat dp = 0.0;
+      for (int it=0; it<3; ++it) {
+        dfloat pv = 0.0; dp = 0.0;
+        for (int j=0;j<p_Nfp;++j) {
+          dfloat lj = 1.0, dlj = 0.0;
+          for (int m=0;m<p_Nfp;++m) if (m!=j) lj *= (sc-sN[m])/(sN[j]-sN[m]);
+          for (int k=0;k<p_Nfp;++k) {
+            if (k==j) continue;
+            dfloat t = 1.0/(sN[j]-sN[k]);
+            for (int m=0;m<p_Nfp;++m) if (m!=j && m!=k) t *= (sc-sN[m])/(sN[j]-sN[m]);
+            dlj += t;
+          }
+          pv += pN[j]*lj; dp += pN[j]*dlj;
+        }
+        if (ic < 0 || it == 2 || fabs(dp) < 1e-12) break;
+        sc -= pv/dp;
+        sc = (sc < sN[ic]) ? sN[ic] : ((sc > sN[ic+1]) ? sN[ic+1] : sc);
+      }
+      gscale = fabs(dp)/sinTheta;
+      gscale = (gscale < 0.5) ? 0.5 : ((gscale > 2.0) ? 2.0 : gscale);
+      if (ic >= 0) found = 1;
     }
   }
-  // Gaussian elimination with partial pivoting
-  int ok = 1;
-  for (int k=0;k<p_Nfit;++k) {
-    int piv = k; dfloat amax = fabs(M[k][k]);
-    for (int r=k+1;r<p_Nfit;++r) if (fabs(M[r][k]) > amax) { amax = fabs(M[r][k]); piv = r; }
-    if (amax < 1e-14) { ok = 0; break; }
-    if (piv != k) for (int c=0;c<=p_Nfit;++c) { const dfloat t = M[k][c]; M[k][c] = M[piv][c]; M[piv][c] = t; }
-    for (int r=k+1;r<p_Nfit;++r) {
-      const dfloat fct = M[r][k]/M[k][k];
-      for (int c=k;c<=p_Nfit;++c) M[r][c] -= fct*M[k][c];
-    }
-  }
-  if (ok) {
-    for (int k=p_Nfit-1;k>=0;--k) {
-      dfloat sum = M[k][p_Nfit];
-      for (int c=k+1;c<p_Nfit;++c) sum -= M[k][c]*a[c];
-      a[k] = sum/M[k][k];
-    }
-  }
-  return ok;
+  return gscale;
 }
 
+// Least squares cubic fit of phi on element e (weight 1) and its face neighbours in the band (weight wNbr), with the
+// contact angle mirror at walls, and the curvature at the closest points of the fitted zero level.
+// The normal equations [A^T A | A^T b] are assembled in shared memory by all threads of the block: the points are
+// processed in chunks of Np (the nodes of one element, or the mirror images of the element's nodes at one wall face);
+// each thread first evaluates the basis at one point of the chunk, then accumulates its entries of M over the chunk.
+// Each entry sums the points in the same order as a serial assembly. The elimination updates one row per thread.
 @kernel void mpsCurvatureLSQQuad2D(const dlong Nlist,
                                    @restrict const  dlong  *  list,
                                    const dlong Nelements,
@@ -463,23 +405,134 @@ int mpsFitLSQ(const dlong e, const dlong Nelements, const long long int *EToE, c
 
   for(dlong l=0;l<Nlist;++l;@outer(0)){
 
+    @shared dfloat s_M[p_Nfit][p_Nfit+1];
+    @shared dfloat s_B[p_Np][p_Nfit+1];     // basis at the chunk points, and phi in the last column
     @shared dfloat s_a[p_Nfit];
     @shared dfloat s_c[2];
+    @shared dfloat s_w[1];                  // weight of the current chunk (0: skip)
+    @shared int    s_sym[1];                // the current mirror chunk is a symmetry plane (no contact angle shift)
+    @shared dlong  s_ee[1];                 // element of the current chunk
+    @shared dfloat s_g[1];                  // mirror scale
     @shared int s_ok[1];
+    @shared int s_piv[1];
 
     const dlong e = list[l];
     const int active = (elementLayer[e] >= 0 && elementLayer[e] <= 1);
 
     for(int n=0;n<p_Np;++n;@inner(0)){
-      if (n==0) {
-        s_ok[0] = 0;
-        if (active) {
-          s_ok[0] = mpsFitLSQ(e, Nelements, EToE, elementLayer, x, y, EToB, vmapM, sgeo,
-                              wallMirror, cosTheta, wMirror, L, wNbr, phi, s_a, s_c);
+      if (active) {
+        for (int q=n;q<p_Nfit*(p_Nfit+1);q+=p_Np) s_M[q/(p_Nfit+1)][q%(p_Nfit+1)] = 0.0;
+        if (n==0) {
+          dfloat xc = 0.0, yc = 0.0;
+          for (int m=0;m<p_Np;++m) { xc += x[e*p_Np+m]; yc += y[e*p_Np+m]; }
+          xc /= p_Np; yc /= p_Np;
+          s_c[0] = xc; s_c[1] = yc;
+          s_g[0] = wallMirror ? mpsMirrorScale(e, x, y, EToB, vmapM, wallMirror, cosTheta, L, xc, yc, phi) : 1.0;
         }
       }
     }
 
+    // chunks f = -1 (element), 0..3 (face neighbours in the band), 4..7 (mirror images at wall faces 0..3)
+    for (int f=-1;f<2*p_Nfaces;++f) {
+
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (n==0) {
+          dlong ee = e;
+          dfloat wgt = 0.0;
+          int sym = 0;
+          if (active) {
+            if (f<0) {
+              wgt = 1.0;
+            } else if (f<p_Nfaces) {
+              const long long int eP = EToE[e*p_Nfaces+f];
+              if (!(eP < 0 || eP >= Nelements || elementLayer[eP] < 0)) { ee = (dlong) eP; wgt = wNbr; }
+            } else {
+              const int bcf = EToB[e*p_Nfaces+f-p_Nfaces];
+              if (wallMirror && mpsIsWall(bcf)) wgt = wMirror;
+              else if (mpsIsSym(bcf)) { wgt = 1.0; sym = 1; }
+            }
+          }
+          s_sym[0] = sym;
+          // chunks with a non-positive weight are skipped, as in the serial fit (mirror chunks keep their weight)
+          s_ee[0] = ee;
+          s_w[0] = (f<p_Nfaces && wgt <= 0.0) ? 0.0 : wgt;
+        }
+      }
+
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (s_w[0] != 0.0) {
+          const dlong ee = s_ee[0];
+          const dfloat xc = s_c[0], yc = s_c[1];
+          dfloat bb[p_Nfit];
+          dfloat pv;
+          if (f<p_Nfaces) {
+            mpsFitBasis((x[ee*p_Np+n]-xc)/L, (y[ee*p_Np+n]-yc)/L, bb);
+            pv = phi[ee*p_Np+n];
+          } else {
+            // mirror image of node n at wall face f-Nfaces, with the value for the contact angle theta (measured in
+            // the phi < 0 fluid): d phi/dn_w = -cos(theta) gives phi(Rx) = phi(x) - 2 d cos(theta), d = -dn >= 0
+            const dlong sk = e*p_Nfaces*p_Nfp + (f-p_Nfaces)*p_Nfp;
+            const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+            const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+            const dlong idF = vmapM[sk];
+            const dfloat xf = x[idF], yf = y[idF];
+            const dfloat xm = x[e*p_Np+n], ym = y[e*p_Np+n];
+            const dfloat dn = (xm-xf)*nx + (ym-yf)*ny;
+            mpsFitBasis((xm-2.0*dn*nx-xc)/L, (ym-2.0*dn*ny-yc)/L, bb);
+            pv = phi[e*p_Np+n] + (s_sym[0] ? 0.0 : 2.0*dn*s_g[0]*cosTheta);
+          }
+          for (int r=0;r<p_Nfit;++r) s_B[n][r] = bb[r];
+          s_B[n][p_Nfit] = pv;
+        }
+      }
+
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (s_w[0] != 0.0) {
+          const dfloat wgt = s_w[0];
+          for (int q=n;q<p_Nfit*(p_Nfit+1);q+=p_Np) {
+            const int r = q/(p_Nfit+1), c = q%(p_Nfit+1);
+            dfloat Mrc = s_M[r][c];
+            for (int m=0;m<p_Np;++m) Mrc += wgt*s_B[m][r]*s_B[m][c];
+            s_M[r][c] = Mrc;
+          }
+        }
+      }
+    }
+
+    // Gaussian elimination with partial pivoting: pivot search by one thread, row swap by column, update by row
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      if (n==0) s_ok[0] = active;
+    }
+    for (int k=0;k<p_Nfit;++k) {
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (n==0 && s_ok[0]) {
+          int piv = k; dfloat amax = fabs(s_M[k][k]);
+          for (int r=k+1;r<p_Nfit;++r) if (fabs(s_M[r][k]) > amax) { amax = fabs(s_M[r][k]); piv = r; }
+          if (amax < 1e-14) s_ok[0] = 0;
+          s_piv[0] = piv;
+        }
+      }
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        const int piv = s_piv[0];
+        if (s_ok[0] && piv != k && n<=p_Nfit) { const dfloat t = s_M[k][n]; s_M[k][n] = s_M[piv][n]; s_M[piv][n] = t; }
+      }
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        const int r = k+1+n;
+        if (s_ok[0] && r<p_Nfit) {
+          const dfloat fct = s_M[r][k]/s_M[k][k];
+          for (int c=k;c<=p_Nfit;++c) s_M[r][c] -= fct*s_M[k][c];
+        }
+      }
+    }
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      if (n==0 && s_ok[0]) {
+        for (int k=p_Nfit-1;k>=0;--k) {
+          dfloat sum = s_M[k][p_Nfit];
+          for (int c=k+1;c<p_Nfit;++c) sum -= s_M[k][c]*s_a[c];
+          s_a[k] = sum/s_M[k][k];
+        }
+      }
+    }
     for(int n=0;n<p_Np;++n;@inner(0)){
       const dlong id = e*p_Np + n;
       dfloat kap = 0.0;

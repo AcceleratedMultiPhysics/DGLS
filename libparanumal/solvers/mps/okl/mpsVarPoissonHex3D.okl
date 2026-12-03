@@ -1,0 +1,130 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// Variable coefficient pressure Poisson (C0, hexahedra): local stiffness action of
+// A p = -div( (1/rho) grad p ) with GLL quadrature (see mpsVarPoissonQuad2D.okl).
+// q is the gathered (global) vector, read through GlobalToLocal (masked nodes = 0).
+
+#define cubeThreads                             \
+  for(int k=0;k<p_Nq;++k;@inner(2))             \
+    for(int j=0;j<p_Nq;++j;@inner(1))           \
+      for(int i=0;i<p_Nq;++i;@inner(0))
+
+@kernel void mpsVarPartialAxHex3D(const dlong Nelements,
+                                  @restrict const  dlong   *  elementList,
+                                  @restrict const  dlong   *  GlobalToLocal,
+                                  @restrict const  dfloat *  ggeo,
+                                  @restrict const  dfloat *  DT,
+                                  @restrict const  dfloat *  irho,
+                                  @restrict const  dfloat *  q,
+                                  @restrict dfloat *  Aq){
+
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+
+    @shared dfloat s_q[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_Gr[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_Gs[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_Gt[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_DT[p_Nq][p_Nq];
+
+    @exclusive dlong element;
+
+    cubeThreads{
+      element = elementList[e];
+      const dlong base = element*p_Np + k*p_Nq*p_Nq + j*p_Nq + i;
+      const dlong id = GlobalToLocal[base];
+      s_q[k][j][i] = (id!=-1) ? q[id] : 0.0;
+      if (k==0) s_DT[j][i] = DT[j*p_Nq+i];
+    }
+
+    cubeThreads{
+      const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+      const dlong base = element*p_Nggeo*p_Np + n;
+      const dfloat c = irho[element*p_Np + n];
+      const dfloat G00 = c*ggeo[base+p_G00ID*p_Np], G01 = c*ggeo[base+p_G01ID*p_Np], G02 = c*ggeo[base+p_G02ID*p_Np];
+      const dfloat G11 = c*ggeo[base+p_G11ID*p_Np], G12 = c*ggeo[base+p_G12ID*p_Np], G22 = c*ggeo[base+p_G22ID*p_Np];
+
+      dfloat qr = 0.f, qs = 0.f, qt = 0.f;
+      #pragma unroll p_Nq
+      for(int m=0;m<p_Nq;++m){
+        qr += s_DT[i][m]*s_q[k][j][m];
+        qs += s_DT[j][m]*s_q[k][m][i];
+        qt += s_DT[k][m]*s_q[m][j][i];
+      }
+      s_Gr[k][j][i] = G00*qr + G01*qs + G02*qt;
+      s_Gs[k][j][i] = G01*qr + G11*qs + G12*qt;
+      s_Gt[k][j][i] = G02*qr + G12*qs + G22*qt;
+    }
+
+    cubeThreads{
+      dfloat r = 0.f;
+      #pragma unroll p_Nq
+      for(int m=0;m<p_Nq;++m){
+        r += s_DT[m][i]*s_Gr[k][j][m];
+        r += s_DT[m][j]*s_Gs[k][m][i];
+        r += s_DT[m][k]*s_Gt[m][j][i];
+      }
+      Aq[element*p_Np + k*p_Nq*p_Nq + j*p_Nq + i] = r;
+    }
+  }
+}
+
+// out = alpha*wJ*x (local mass weighted right hand side)
+@kernel void mpsMassWeight(const dlong N,
+                           const dfloat alpha,
+                           @restrict const dfloat * wJ,
+                           @restrict const dfloat * x,
+                           @restrict dfloat * out){
+  for(dlong n=0;n<N;++n;@tile(p_blockSize,@outer,@inner)){
+    out[n] = alpha*wJ[n]*x[n];
+  }
+}
+
+// irho = 1/rho
+@kernel void mpsInverse(const dlong N,
+                        @restrict const dfloat * rho,
+                        @restrict dfloat * irho){
+  for(dlong n=0;n<N;++n;@tile(p_blockSize,@outer,@inner)){
+    irho[n] = 1.0/rho[n];
+  }
+}
+
+// U -= c (1/rho) G  (vector field)
+@kernel void mpsVarProject(const dlong Nelements,
+                           const dfloat c,
+                           @restrict const dfloat * irho,
+                           @restrict const dfloat * G,
+                           @restrict dfloat * U){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      const dfloat s = c*irho[e*p_Np + n];
+      for (int fld=0;fld<p_NVfields;++fld) {
+        const dlong id = e*p_Np*p_NVfields + fld*p_Np + n;
+        U[id] -= s*G[id];
+      }
+    }
+  }
+}

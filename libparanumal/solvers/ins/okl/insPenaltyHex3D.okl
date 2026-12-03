@@ -1,0 +1,185 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// Divergence and continuity penalty step on hexahedra (Fehn, Wall & Kronbichler 2017, 2018), see
+// insPenaltyQuad2D.okl; h_e = |E_e|^(1/3).
+
+// element mean speed |ubar_e| (speed) and tauD_e from the velocity U
+@kernel void insPenaltyTauHex3D(const dlong Nelements,
+                                @restrict const  dfloat *  wJ,
+                                const dfloat zetaD,
+                                @restrict const  dfloat *  U,
+                                @restrict dfloat *  speed,
+                                @restrict dfloat *  tauD){
+
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    @shared dfloat s_a[p_Np], s_u[p_Np], s_v[p_Np], s_w[p_Np];
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      const dfloat w = wJ[e*p_Np+n];
+      s_a[n] = w;
+      s_u[n] = w*U[e*p_Np*p_NVfields + 0*p_Np + n];
+      s_v[n] = w*U[e*p_Np*p_NVfields + 1*p_Np + n];
+      s_w[n] = w*U[e*p_Np*p_NVfields + 2*p_Np + n];
+    }
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      if (n==0) {
+        dfloat a = 0.0, su = 0.0, sv = 0.0, sw = 0.0;
+        for (int m=0;m<p_Np;++m) { a += s_a[m]; su += s_u[m]; sv += s_v[m]; sw += s_w[m]; }
+        const dfloat ub = su/a, vb = sv/a, wb = sw/a;
+        const dfloat sp = sqrt(ub*ub + vb*vb + wb*wb);
+        speed[e] = sp;
+        tauD[e]  = zetaD*sp*cbrt(a)/(p_Nq);
+      }
+    }
+  }
+}
+
+// AU = M U + dt [A_D U + A_C U]   (element-local storage, NVfields = 3)
+@kernel void insPenaltyAxHex3D(const dlong Nelements,
+                               @restrict const  dfloat *  vgeo,
+                               @restrict const  dfloat *  sgeo,
+                               @restrict const  dfloat *  DT,
+                               @restrict const  dfloat *  wJ,
+                               @restrict const  dlong  *  vmapM,
+                               @restrict const  dlong  *  vmapP,
+                               @restrict const  int    *  EToB,
+                               const dfloat dt,
+                               const dfloat zetaC,
+                               @restrict const  dfloat *  tauD,
+                               @restrict const  dfloat *  speed,
+                               @restrict const  dfloat *  U,
+                               @restrict dfloat *  AU){
+
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_u[3][p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_f[3][3][p_Nq][p_Nq][p_Nq];   // [test derivative x,y,z][reference direction r,s,t]
+    @shared dfloat s_a[3][p_Np];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0) s_D[j][i] = DT[j*p_Nq+i];
+          const dlong id = e*p_Np*p_NVfields + k*p_Nq*p_Nq + j*p_Nq + i;
+          for (int c=0;c<3;++c) s_u[c][k][j][i] = U[id + c*p_Np];
+        }
+      }
+    }
+
+    // nodal divergence and the weighted contravariant fluxes of tau div u
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dlong gid = e*p_Np*p_Nvgeo + n;
+          const dfloat G[3][3] = {{vgeo[gid + p_RXID*p_Np], vgeo[gid + p_SXID*p_Np], vgeo[gid + p_TXID*p_Np]},
+                                  {vgeo[gid + p_RYID*p_Np], vgeo[gid + p_SYID*p_Np], vgeo[gid + p_TYID*p_Np]},
+                                  {vgeo[gid + p_RZID*p_Np], vgeo[gid + p_SZID*p_Np], vgeo[gid + p_TZID*p_Np]}};
+          dfloat div = 0.0;
+          for (int c=0;c<3;++c) {
+            dfloat dr = 0, ds = 0, dtt = 0;
+            for (int m=0;m<p_Nq;++m) {
+              dr  += s_D[i][m]*s_u[c][k][j][m];
+              ds  += s_D[j][m]*s_u[c][k][m][i];
+              dtt += s_D[k][m]*s_u[c][m][j][i];
+            }
+            div += G[c][0]*dr + G[c][1]*ds + G[c][2]*dtt;
+          }
+          const dfloat t = dt*tauD[e]*wJ[e*p_Np + n]*div;
+          for (int c=0;c<3;++c)
+            for (int d=0;d<3;++d) s_f[c][d][k][j][i] = t*G[c][d];
+        }
+      }
+    }
+
+    // mass + transpose derivatives
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dfloat w = wJ[e*p_Np + n];
+          for (int c=0;c<3;++c) {
+            dfloat a = w*s_u[c][k][j][i];
+            for (int m=0;m<p_Nq;++m)
+              a += s_D[m][i]*s_f[c][0][k][j][m] + s_D[m][j]*s_f[c][1][k][m][i] + s_D[m][k]*s_f[c][2][m][j][i];
+            s_a[c][n] = a;
+          }
+        }
+      }
+    }
+
+    // continuity penalty on interior faces, one face at a time (edge and corner nodes are shared)
+    for (int face=0;face<p_Nfaces;++face) {
+      for(int k=0;k<p_Nq;++k;@inner(2)){
+        for(int j=0;j<p_Nq;++j;@inner(1)){
+          for(int i=0;i<p_Nq;++i;@inner(0)){
+            if (k==0 && EToB[e*p_Nfaces+face] <= 0) {
+              const dlong sk = e*p_Nfaces*p_Nfp + face*p_Nfp + j*p_Nq + i;
+              const dlong idM = vmapM[sk], idP = vmapP[sk];
+              const int nM = idM%p_Np;
+              const dlong eP = idP/p_Np; const int nP = idP%p_Np;
+              const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID], ny = sgeo[sk*p_Nsgeo+p_NYID], nz = sgeo[sk*p_Nsgeo+p_NZID];
+              const dfloat WsJ = sgeo[sk*p_Nsgeo+p_WSJID];
+              const dlong bM = e*p_Np*p_NVfields + nM, bP = eP*p_Np*p_NVfields + nP;
+              const dfloat jn = (U[bM]-U[bP])*nx + (U[bM+p_Np]-U[bP+p_Np])*ny + (U[bM+2*p_Np]-U[bP+2*p_Np])*nz;
+              const dfloat tc = dt*zetaC*0.5*(speed[e] + speed[eP])*WsJ*jn;
+              s_a[0][nM] += tc*nx; s_a[1][nM] += tc*ny; s_a[2][nM] += tc*nz;
+            }
+          }
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dlong id = e*p_Np*p_NVfields + n;
+          for (int c=0;c<3;++c) AU[id + c*p_Np] = s_a[c][n];
+        }
+      }
+    }
+  }
+}
+
+// out = wJ.^p .* in  for all fields (p = 1: mass, p = -1: inverse mass / Jacobi preconditioner)
+@kernel void insPenaltyMassHex3D(const dlong Nelements,
+                                 const int inverse,
+                                 @restrict const  dfloat *  wJ,
+                                 @restrict const  dfloat *  in,
+                                 @restrict dfloat *  out){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      const dfloat w = wJ[e*p_Np+n];
+      const dfloat s = inverse ? 1.0/w : w;
+      for (int fld=0;fld<p_NVfields;++fld) {
+        const dlong id = e*p_Np*p_NVfields + fld*p_Np + n;
+        out[id] = s*in[id];
+      }
+    }
+  }
+}

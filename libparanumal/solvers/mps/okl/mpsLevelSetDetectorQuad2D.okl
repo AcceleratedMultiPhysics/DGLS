@@ -35,6 +35,9 @@ SOFTWARE.
 // unit gradient linear function over the element, so nearly constant far field values
 // (whose tiny modes decay like noise) read as smooth. phi is a length, so this is the
 // natural scale for a signed distance.
+// invV holds the Nq x Nq inverse Vandermonde matrix followed by the constants of the fit, which depend only on N:
+// log k at invV[Nq*Nq + k] and the baseline b_k = k^-N / sqrt(sum_j j^-2N) at invV[Nq*Nq + Nq + k], k = 1..N.
+// The per-shell work runs on lanes k = 1..N in parallel; only O(N) scalar operations remain serial (thread (0,0)).
 @kernel void mpsLevelSetDetectorQuad2D(const dlong Nlist,
                                        @restrict const  dlong  *  list,
                                        @restrict const  dfloat *  vgeo,
@@ -55,77 +58,106 @@ SOFTWARE.
     @shared dfloat s_phi[p_Nq][p_Nq];
     @shared dfloat s_t[p_Nq][p_Nq];
     @shared dfloat s_c[p_Nq][p_Nq];
+    @shared dfloat s_q[p_Nq];
+    @shared dfloat s_y[p_Nq];
+    @shared dfloat s_misc[2];   // energy scale, smooth flag
 
     for(int j=0;j<p_Nq;++j;@inner(1)){
       for(int i=0;i<p_Nq;++i;@inner(0)){
         s_invV[j][i] = invV[j*p_Nq+i];
         s_phi[j][i] = phi[e*stride + offset + j*p_Nq + i];
+        // element area (sum of J*w) in s_t, reduced below
+        s_t[j][i] = vgeo[e*p_Np*p_Nvgeo + j*p_Nq + i + p_Np*p_JWID];
       }
     }
 
-    // transform along r: t[j][m] = sum_i invV[m][i] phi[j][i]
+    // row sums of the area; transform along r: c[j][m] = sum_i invV[m][i] phi[j][i]
     for(int j=0;j<p_Nq;++j;@inner(1)){
       for(int m=0;m<p_Nq;++m;@inner(0)){
+        if (m==0) {
+          dfloat a = 0.0;
+          for(int i=0;i<p_Nq;++i) a += s_t[j][i];
+          s_y[j] = a;
+        }
         dfloat t = 0.0;
         #pragma unroll p_Nq
         for(int i=0;i<p_Nq;++i) t += s_invV[m][i]*s_phi[j][i];
-        s_t[j][m] = t;
+        s_c[j][m] = t;
       }
     }
 
-    // transform along s: c[n][m] = sum_j invV[n][j] t[j][m]
+    // transform along s: t[n][m] = sum_j invV[n][j] c[j][m]
     for(int n=0;n<p_Nq;++n;@inner(1)){
       for(int m=0;m<p_Nq;++m;@inner(0)){
         dfloat c = 0.0;
         #pragma unroll p_Nq
-        for(int j=0;j<p_Nq;++j) c += s_invV[n][j]*s_t[j][m];
-        s_c[n][m] = c;
+        for(int j=0;j<p_Nq;++j) c += s_invV[n][j]*s_c[j][m];
+        s_t[n][m] = c;
+      }
+    }
+
+    // shell energies q_k^2 = sum_{max(m,n)=k} c_nm^2 on lane k
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int k=0;k<p_Nq;++k;@inner(0)){
+        if (j==0) {
+          dfloat q = 0.0;
+          for(int n=0;n<k;++n) q += s_t[n][k]*s_t[n][k];
+          for(int m=0;m<=k;++m) q += s_t[k][m]*s_t[k][m];
+          s_q[k] = q;
+        }
+      }
+    }
+
+    // energy scale from the total modal energy and the element size
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        if (i==0 && j==0) {
+          dfloat total = 0.0, area = 0.0;
+          for(int k=1;k<p_Nq;++k) total += s_q[k];
+          for(int r=0;r<p_Nq;++r) area += s_y[r];
+          // phi = (h/2) r (unit gradient) has the single orthonormal mode c_01 = h/sqrt(3)
+          const dfloat elin = area/3.0;
+          s_misc[0] = (total > elin) ? total : elin;
+          s_misc[1] = (p_N>1 && total>1e-28) ? 0.0 : 1.0;   // smooth (or constant) unless shown otherwise
+        }
+      }
+    }
+
+    // baseline-corrected shells on lane k
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int k=0;k<p_Nq;++k;@inner(0)){
+        if (j==0 && k>0) {
+          const dfloat b = invV[p_Nq*p_Nq + p_Nq + k];
+          s_q[k] = sqrt(s_q[k] + s_misc[0]*b*b);
+        }
+      }
+    }
+
+    // skyline pessimization (running max from the top)
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        if (i==0 && j==0) {
+          for(int k=p_Nq-2;k>=1;--k) s_q[k] = (s_q[k] > s_q[k+1]) ? s_q[k] : s_q[k+1];
+        }
       }
     }
 
     for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int k=0;k<p_Nq;++k;@inner(0)){
+        if (j==0 && k>0) s_y[k] = log(s_q[k]);
+      }
+    }
+
+    // least squares fit of log q_k = log C - s log k over k = 1..N, and the mark
+    for(int j=0;j<p_Nq;++j;@inner(1)){
       for(int i=0;i<p_Nq;++i;@inner(0)){
         if (i==0 && j==0) {
-          dfloat q[p_Nq];
-          dfloat total = 0.0;
-          for(int k=0;k<p_Nq;++k) q[k] = 0.0;
-          for(int n=0;n<p_Nq;++n){
-            for(int m=0;m<p_Nq;++m){
-              const int k = (m>n) ? m : n;
-              q[k] += s_c[n][m]*s_c[n][m];
-            }
-          }
-          for(int k=1;k<p_Nq;++k) total += q[k];
-
-          // element size from its area (sum of J*w)
-          dfloat area = 0.0;
-          for(int n=0;n<p_Np;++n) area += vgeo[e*p_Np*p_Nvgeo + n + p_Np*p_JWID];
-          const dfloat he = sqrt(area);
-
-          // phi = (h/2) r (unit gradient) has the single orthonormal mode c_01 = h/sqrt(3)
-          const dfloat elin = he*he/3.0;
-          const dfloat scale = (total > elin) ? total : elin;
-
-          dfloat s = 2.0*p_N; // smooth (or constant) unless shown otherwise
-
-          if (p_N>1 && total>1e-28) {
-            // baseline decay b_k = k^-N / sqrt(sum_k k^-2N)
-            dfloat bsum = 0.0;
-            for(int k=1;k<p_Nq;++k) { const dfloat kk = k; bsum += pow(kk, -2.0*p_N); }
-            for(int k=1;k<p_Nq;++k) {
-              const dfloat kk = k;
-              const dfloat b = pow(kk, -1.0*p_N)/sqrt(bsum);
-              q[k] = sqrt(q[k] + scale*b*b);
-            }
-            // skyline pessimization
-            for(int k=p_Nq-2;k>=1;--k) q[k] = (q[k] > q[k+1]) ? q[k] : q[k+1];
-
-            // least squares fit over k = 1..N
+          dfloat s = 2.0*p_N;
+          if (s_misc[1]==0.0) {
             dfloat sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
             for(int k=1;k<p_Nq;++k){
-              const dfloat kk = k;
-              const dfloat x = log(kk);
-              const dfloat y = log(q[k]);
+              const dfloat x = invV[p_Nq*p_Nq + k];
+              const dfloat y = s_y[k];
               sx += x; sy += y; sxx += x*x; sxy += x*y;
             }
             const dfloat n = p_N;

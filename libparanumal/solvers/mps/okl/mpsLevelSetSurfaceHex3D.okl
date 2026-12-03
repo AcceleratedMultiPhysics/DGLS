@@ -1,0 +1,121 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// edge state field for each local face (faces 0..5: t=-1, s=-1, r=+1, s=+1, r=-1, t=+1;
+// fields 0/1: left/right in r, 2/3: in s, 4/5: in t, see mpsLevelSetReconstructHex3D)
+int edgeFieldHex(const int f){
+  return (f==0) ? 4 : (f==1) ? 2 : (f==2) ? 1 : (f==3) ? 3 : (f==4) ? 0 : 5;
+}
+
+// Upwind correction for the strong form on hexahedra, (u.n)^- (phiM - phiP) lifted with the
+// GLL face weights (see mpsLevelSetSurfaceQuad2D.okl). One element per block, one thread per
+// face node; the faces are processed one after the other because edge and corner nodes are
+// shared between faces.
+@kernel void mpsLevelSetSurfaceHex3D(const dlong Nlist,
+                                     @restrict const  dlong  *  list,
+                                     @restrict const  dfloat *  sgeo,
+                                     @restrict const  dlong  *  vmapM,
+                                     @restrict const  dlong  *  vmapP,
+                                     @restrict const  int    *  EToB,
+                                     @restrict const  int    *  EToF,
+                                     @restrict const  int    *  elementLayer,
+                                     const dfloat time,
+                                     @restrict const  dfloat *  x,
+                                     @restrict const  dfloat *  y,
+                                     @restrict const  dfloat *  z,
+                                     @restrict const  dfloat *  U,
+                                     @restrict const  dfloat *  phi,
+                                     @restrict const  dfloat *  phiEdge,
+                                     @restrict dfloat *  rhs){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_flux[p_Np];
+
+    const dlong e = list[l];
+
+    for(int b=0;b<p_Nq;++b;@inner(1)){
+      for(int a=0;a<p_Nq;++a;@inner(0)){
+        for(int c=0;c<p_Nq;++c) s_flux[c*p_Nq*p_Nq + b*p_Nq + a] = 0.0;
+      }
+    }
+
+    for (int face=0;face<p_Nfaces;++face) {
+      for(int b=0;b<p_Nq;++b;@inner(1)){
+        for(int a=0;a<p_Nq;++a;@inner(0)){
+          const int fn = b*p_Nq + a;
+          const dlong sk = e*p_Nfp*p_Nfaces + face*p_Nfp + fn;
+
+          const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+          const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+          const dfloat nz = sgeo[sk*p_Nsgeo+p_NZID];
+          const dfloat sJ = sgeo[sk*p_Nsgeo+p_SJID];
+          const dfloat invWJ = sgeo[sk*p_Nsgeo+p_WIJID];
+
+          const dlong idM = vmapM[sk];
+          const dlong idP = vmapP[sk];
+          const dlong eM = idM/p_Np, nM = idM%p_Np;
+          const dlong eP = idP/p_Np, nP = idP%p_Np;
+
+          const dlong vidM = eM*p_Np*p_NVfields + nM;
+          const dlong vidP = eP*p_Np*p_NVfields + nP;
+          const dfloat uM = U[vidM + 0*p_Np], vM = U[vidM + 1*p_Np], wM = U[vidM + 2*p_Np];
+          dfloat       uP = U[vidP + 0*p_Np], vP = U[vidP + 1*p_Np], wP = U[vidP + 2*p_Np];
+
+          const dfloat phiM = phiEdge[eM*p_Np*6 + edgeFieldHex(face)*p_Np + nM];
+
+          const int bc = EToB[face+p_Nfaces*e];
+          dfloat phiP = phiM;
+          if (bc<=0 && elementLayer[eP]<0) {
+            // band edge: the clipped value outside the band is the upwind data
+            phiP = phi[idP];
+          } else if (bc<=0) {
+            const int faceP = EToF[face+p_Nfaces*e];
+            phiP = phiEdge[eP*p_Np*6 + edgeFieldHex(faceP)*p_Np + nP];
+          }
+          if (bc>0) {
+            uP = uM; vP = vM; wP = wM;
+            mpsLevelSetDirichletConditions3D(bc, time, x[idM], y[idM], z[idM], nx, ny, nz, phiM, &phiP);
+          }
+
+          const dfloat un = 0.5*(nx*(uM+uP) + ny*(vM+vP) + nz*(wM+wP));
+          const dfloat unIn = 0.5*(un - fabs(un));
+
+          s_flux[nM] += invWJ*sJ*unIn*(phiM - phiP);
+        }
+      }
+    }
+
+    for(int b=0;b<p_Nq;++b;@inner(1)){
+      for(int a=0;a<p_Nq;++a;@inner(0)){
+        for(int c=0;c<p_Nq;++c) {
+          const int n = c*p_Nq*p_Nq + b*p_Nq + a;
+          rhs[e*p_Np + n] += s_flux[n];
+        }
+      }
+    }
+  }
+}

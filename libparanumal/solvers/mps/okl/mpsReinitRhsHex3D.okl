@@ -1,0 +1,212 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// Right hand side of the flow of time Eikonal equation w_t = -Hbar(p,q) on hexahedra, for both fields
+// w = u, v (see mpsReinitRhsQuad2D.okl): LDG gradients with alternating fluxes in unmarked elements,
+// first order subcell differences in marked ones, local Lax-Friedrichs Hamiltonian
+//   Hbar = |(p+q)/2| - (q_x-p_x)/2 - (q_y-p_y)/2 - (q_z-p_z)/2.
+// Domain boundary and band edge faces use w+ = w-; with ghostWall, wall faces near the interface impose the contact angle
+// d u/dn = -cos(theta) through the exterior trace (unmarked elements only), weighted by the distance to the nearest contact
+// line point of any rank (contactDist, from the points of mpsWallContactPoints gathered by mps_t::ContactDistance).
+// Faces: r=-1/+1 are 4/2, s=-1/+1 are 1/3, t=-1/+1 are 0/5.
+
+#ifndef mpsIsWall
+#define mpsIsWall(bc) ((bc)>0 && (((p_wallMask)>>(bc))&1))
+#endif
+
+int faceNeighborHex(const dlong e, const int f, const int fn,
+                    const int fld, const dfloat wM,
+                    const dlong *vmapP, const int *EToB, const int *elementLayer,
+                    const dfloat *Q, dfloat *wP){
+  const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+  const dlong idP = vmapP[sk];
+  const dlong eP = idP/p_Np, nP = idP%p_Np;
+  if (EToB[f+p_Nfaces*e]>0 || elementLayer[eP]<0) { *wP = wM; return 0; }
+  *wP = Q[eP*p_Np*2 + fld*p_Np + nP];
+  return 1;
+}
+
+@kernel void mpsReinitRhsHex3D(const dlong Nlist,
+                               @restrict const  dlong  *  list,
+                               @restrict const  dfloat *  vgeo,
+                               @restrict const  dfloat *  sgeo,
+                               @restrict const  dfloat *  D,
+                               @restrict const  dfloat *  gllw,
+                               @restrict const  dlong  *  vmapP,
+                               @restrict const  int    *  EToB,
+                               @restrict const  int    *  elementLayer,
+                               @restrict const  int    *  reinitMark,
+                               @restrict const  int    *  reinitMarkV,
+                               @restrict const  dfloat *  Q,
+                               const int ghostWall,
+                               const dfloat cosTheta,
+                               const dfloat ghostWidth,
+                               @restrict const  dfloat *  phi0,
+                               const dlong Nelements,
+                               @restrict const  long long int *  EToE,
+                               @restrict const  dfloat *  x,
+                               @restrict const  dfloat *  y,
+                               @restrict const  dfloat *  z,
+                               @restrict const  dfloat *  contactDist,
+                               @restrict dfloat *  rhs){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_w[p_Nq];
+    @shared dfloat s_Q[2][p_Nq][p_Nq][p_Nq];
+
+    const dlong e = list[l];
+    const int mark = reinitMark[e] || reinitMarkV[e];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          if (k==0) s_D[j][i] = D[j*p_Nq+i];
+          if (k==0 && j==0) s_w[i] = gllw[i];
+          s_Q[0][k][j][i] = Q[e*p_Np*2 + 0*p_Np + n];
+          s_Q[1][k][j][i] = Q[e*p_Np*2 + 1*p_Np + n];
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dlong gbase = e*p_Np*p_Nvgeo + n;
+          const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID], rz = vgeo[gbase+p_Np*p_RZID];
+          const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID], sz = vgeo[gbase+p_Np*p_SZID];
+          const dfloat tx = vgeo[gbase+p_Np*p_TXID], ty = vgeo[gbase+p_Np*p_TYID], tz = vgeo[gbase+p_Np*p_TZID];
+
+          for (int fld=0;fld<2;++fld) {
+            const dfloat wM = s_Q[fld][k][j][i];
+
+            dfloat px, py, pz, qx, qy, qz;
+
+            if (mark==0) {
+              dfloat dr = 0.0, ds = 0.0, dt = 0.0;
+              #pragma unroll p_Nq
+              for(int m=0;m<p_Nq;++m){
+                dr += s_D[i][m]*s_Q[fld][k][j][m];
+                ds += s_D[j][m]*s_Q[fld][k][m][i];
+                dt += s_D[k][m]*s_Q[fld][m][j][i];
+              }
+              px = rx*dr + sx*ds + tx*dt; qx = px;
+              py = ry*dr + sy*ds + ty*dt; qy = py;
+              pz = rz*dr + sz*ds + tz*dt; qz = pz;
+              const dfloat volx = px, voly = py, volz = pz;
+
+              // lift the alternating flux corrections on the faces this node lies on
+              for (int f=0;f<p_Nfaces;++f) {
+                int fn = -1;
+                if (f==0 && k==0)      fn = j*p_Nq + i;
+                if (f==1 && j==0)      fn = k*p_Nq + i;
+                if (f==2 && i==p_Nq-1) fn = k*p_Nq + j;
+                if (f==3 && j==p_Nq-1) fn = k*p_Nq + i;
+                if (f==4 && i==0)      fn = k*p_Nq + j;
+                if (f==5 && k==p_Nq-1) fn = j*p_Nq + i;
+                if (fn < 0) continue;
+
+                const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+                const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+                const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+                const dfloat nz = sgeo[sk*p_Nsgeo+p_NZID];
+                const dfloat sJ = sgeo[sk*p_Nsgeo+p_SJID];
+                const dfloat invWJ = sgeo[sk*p_Nsgeo+p_WIJID];
+
+                dfloat wP;
+                faceNeighborHex(e, f, fn, fld, wM, vmapP, EToB, elementLayer, Q, &wP);
+                dfloat jump = invWJ*sJ*(wP - wM);
+
+                // contact angle ghost condition on walls near the interface (see mpsReinitRhsQuad2D.okl)
+                const int bcf = EToB[f+p_Nfaces*e];
+                if (ghostWall && mpsIsWall(bcf) && fabs(phi0[e*p_Np + n]) < ghostWidth) {
+                  const dlong id = e*p_Np + n;
+                  // distance to the nearest contact point of any rank (mps_t::ContactDistance, wall face nodes)
+                  const dfloat hh = 0.5*ghostWidth, dc = contactDist[id];
+                  const dfloat wc = (dc <= hh) ? 1.0 : ((dc >= 2.0*hh) ? 0.0 : 0.5*(1.0 + cos(M_PI*(dc-hh)/hh)));
+                  const dfloat gnT = (fld==0) ? -cosTheta : cosTheta;
+                  jump = (1.0-wc)*jump + wc*(gnT - (volx*nx + voly*ny + volz*nz));
+                }
+
+                // p: w* = w- where n_i >= 0, else w+ ; q: the opposite
+                if (nx < 0.0) px += jump*nx; else qx += jump*nx;
+                if (ny < 0.0) py += jump*ny; else qy += jump*ny;
+                if (nz < 0.0) pz += jump*nz; else qz += jump*nz;
+              }
+            } else {
+              // backward (p) and forward (q) subcell differences along r, s, t
+              dfloat wL, wR, dL, dR;
+              int okL = 1, okR = 1;
+
+              if (i>0) { wL = s_Q[fld][k][j][i-1]; dL = 0.5*(s_w[i-1]+s_w[i]); }
+              else     { okL = faceNeighborHex(e, 4, k*p_Nq+j, fld, wM, vmapP, EToB, elementLayer, Q, &wL); dL = s_w[0]; }
+              if (i<p_Nq-1) { wR = s_Q[fld][k][j][i+1]; dR = 0.5*(s_w[i]+s_w[i+1]); }
+              else          { okR = faceNeighborHex(e, 2, k*p_Nq+j, fld, wM, vmapP, EToB, elementLayer, Q, &wR); dR = s_w[p_Nq-1]; }
+              dfloat pr = (wM - wL)/dL, qr = (wR - wM)/dR;
+              if (!okL) pr = qr;
+              if (!okR) qr = pr;
+
+              okL = 1; okR = 1;
+              if (j>0) { wL = s_Q[fld][k][j-1][i]; dL = 0.5*(s_w[j-1]+s_w[j]); }
+              else     { okL = faceNeighborHex(e, 1, k*p_Nq+i, fld, wM, vmapP, EToB, elementLayer, Q, &wL); dL = s_w[0]; }
+              if (j<p_Nq-1) { wR = s_Q[fld][k][j+1][i]; dR = 0.5*(s_w[j]+s_w[j+1]); }
+              else          { okR = faceNeighborHex(e, 3, k*p_Nq+i, fld, wM, vmapP, EToB, elementLayer, Q, &wR); dR = s_w[p_Nq-1]; }
+              dfloat ps = (wM - wL)/dL, qs = (wR - wM)/dR;
+              if (!okL) ps = qs;
+              if (!okR) qs = ps;
+
+              okL = 1; okR = 1;
+              if (k>0) { wL = s_Q[fld][k-1][j][i]; dL = 0.5*(s_w[k-1]+s_w[k]); }
+              else     { okL = faceNeighborHex(e, 0, j*p_Nq+i, fld, wM, vmapP, EToB, elementLayer, Q, &wL); dL = s_w[0]; }
+              if (k<p_Nq-1) { wR = s_Q[fld][k+1][j][i]; dR = 0.5*(s_w[k]+s_w[k+1]); }
+              else          { okR = faceNeighborHex(e, 5, j*p_Nq+i, fld, wM, vmapP, EToB, elementLayer, Q, &wR); dR = s_w[p_Nq-1]; }
+              dfloat pt = (wM - wL)/dL, qt = (wR - wM)/dR;
+              if (!okL) pt = qt;
+              if (!okR) qt = pt;
+
+              // backward in x uses backward differences along directions with positive x projection
+              px = ((rx >= 0.0) ? rx*pr : rx*qr) + ((sx >= 0.0) ? sx*ps : sx*qs) + ((tx >= 0.0) ? tx*pt : tx*qt);
+              qx = ((rx >= 0.0) ? rx*qr : rx*pr) + ((sx >= 0.0) ? sx*qs : sx*ps) + ((tx >= 0.0) ? tx*qt : tx*pt);
+              py = ((ry >= 0.0) ? ry*pr : ry*qr) + ((sy >= 0.0) ? sy*ps : sy*qs) + ((ty >= 0.0) ? ty*pt : ty*qt);
+              qy = ((ry >= 0.0) ? ry*qr : ry*pr) + ((sy >= 0.0) ? sy*qs : sy*ps) + ((ty >= 0.0) ? ty*qt : ty*pt);
+              pz = ((rz >= 0.0) ? rz*pr : rz*qr) + ((sz >= 0.0) ? sz*ps : sz*qs) + ((tz >= 0.0) ? tz*pt : tz*qt);
+              qz = ((rz >= 0.0) ? rz*qr : rz*pr) + ((sz >= 0.0) ? sz*qs : sz*ps) + ((tz >= 0.0) ? tz*qt : tz*pt);
+            }
+
+            const dfloat ax = 0.5*(px+qx), ay = 0.5*(py+qy), az = 0.5*(pz+qz);
+            const dfloat H = sqrt(ax*ax + ay*ay + az*az) - 0.5*(qx-px) - 0.5*(qy-py) - 0.5*(qz-pz);
+
+            rhs[e*p_Np*2 + fld*p_Np + n] = -H;
+          }
+        }
+      }
+    }
+  }
+}

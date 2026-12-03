@@ -24,6 +24,12 @@ SOFTWARE.
 
 */
 
+// wall faces for the wall treatments: boundary flags listed in WALL BOUNDARY FLAGS (bit mask p_wallMask)
+#ifndef mpsIsWall
+#define mpsIsWall(bc) ((bc)>0 && (((p_wallMask)>>(bc))&1))
+#endif
+
+
 
 // Level set reinitialization by the flow of time Eikonal equation
 // (Karakus, Chalmers & Warburton, CAMWA 2022), on the band elements:
@@ -239,60 +245,8 @@ dfloat histValue(const dfloat *Qhist, const dlong Ntotal, const int m,
   }
 }
 
-// Interface preservation in cut elements (layer 0) after reinitialization:
-//  mode 1: restore the level set from before reinitialization (phi0)
-//  mode 2: phi0/|grad phi0| (DG gradient), which keeps the zero level set at the nodes
-//          and makes |grad phi| = 1 there
-@kernel void mpsReinitPreserveCutQuad2D(const dlong Nlist,
-                                        @restrict const  dlong  *  list,
-                                        const int mode,
-                                        @restrict const  int    *  elementLayer,
-                                        @restrict const  dfloat *  vgeo,
-                                        @restrict const  dfloat *  D,
-                                        @restrict const  dfloat *  phi0,
-                                        @restrict dfloat *  phi){
-
-  for(dlong l=0;l<Nlist;++l;@outer(0)){
-
-    @shared dfloat s_D[p_Nq][p_Nq];
-    @shared dfloat s_p[p_Nq][p_Nq];
-
-    const dlong e = list[l];
-    const int cut = (elementLayer[e] == 0);
-
-    for(int j=0;j<p_Nq;++j;@inner(1)){
-      for(int i=0;i<p_Nq;++i;@inner(0)){
-        s_D[j][i] = D[j*p_Nq+i];
-        s_p[j][i] = phi0[e*p_Np + j*p_Nq + i];
-      }
-    }
-
-    for(int j=0;j<p_Nq;++j;@inner(1)){
-      for(int i=0;i<p_Nq;++i;@inner(0)){
-        if (cut) {
-          const dlong id = e*p_Np + j*p_Nq + i;
-          if (mode==1) {
-            phi[id] = s_p[j][i];
-          } else {
-            dfloat dr = 0.0, ds = 0.0;
-            for(int n=0;n<p_Nq;++n){
-              dr += s_D[i][n]*s_p[j][n];
-              ds += s_D[j][n]*s_p[n][i];
-            }
-            const dlong gbase = e*p_Np*p_Nvgeo + j*p_Nq + i;
-            const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID];
-            const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID];
-            const dfloat gx = rx*dr + sx*ds, gy = ry*dr + sy*ds;
-            const dfloat g = sqrt(gx*gx + gy*gy);
-            phi[id] = (g > 1e-12) ? s_p[j][i]/g : phi[id];
-          }
-        }
-      }
-    }
-  }
-}
-
-// contact points: for every band element, the first zero of phi along a wall face (bc 1, 4, 5), linear interpolation
+#if p_dim==2
+// contact points: for every band element, the first zero of phi along a wall face (WALL BOUNDARY FLAGS), linear interpolation
 // between the bracketing face nodes; (1e30, 1e30) if there is none
 @kernel void mpsWallContactPoints(const dlong Nlist,
                                   @restrict const  dlong  *  list,
@@ -300,6 +254,7 @@ dfloat histValue(const dfloat *Qhist, const dlong Ntotal, const int m,
                                   @restrict const  dlong  *  vmapM,
                                   @restrict const  dfloat *  x,
                                   @restrict const  dfloat *  y,
+                                  @restrict const  dfloat *  z,
                                   @restrict const  dfloat *  phi,
                                   @restrict dfloat *  cp){
   for(dlong l=0;l<Nlist;++l;@outer(0)){
@@ -308,7 +263,7 @@ dfloat histValue(const dfloat *Qhist, const dlong Ntotal, const int m,
       dfloat cx = 1e30, cy = 1e30;
       for (int f=0;f<p_Nfaces && cx > 1e29;++f) {
         const int bc = EToB[e*p_Nfaces+f];
-        if (!(bc==1 || bc==4 || bc==5)) continue;
+        if (!mpsIsWall(bc)) continue;
         for (int i=0;i<p_Nfp-1;++i) {
           const dlong ia = vmapM[e*p_Nfaces*p_Nfp + f*p_Nfp + i], ib = vmapM[e*p_Nfaces*p_Nfp + f*p_Nfp + i+1];
           const dfloat pa = phi[ia], pb = phi[ib];
@@ -323,3 +278,51 @@ dfloat histValue(const dfloat *Qhist, const dlong Ntotal, const int m,
     }
   }
 }
+
+#endif
+
+#if p_dim==3
+// contact lines on hexahedra: for every band element, up to p_NcontactPts points of the zero level on its wall faces
+// (WALL BOUNDARY FLAGS), the zeros along the face grid lines in both directions (linear interpolation between the
+// bracketing face nodes); unused slots stay at 1e30. Layout cp[(e*p_NcontactPts + k)*3 + {0,1,2}].
+@kernel void mpsWallContactPoints(const dlong Nlist,
+                                  @restrict const  dlong  *  list,
+                                  @restrict const  int    *  EToB,
+                                  @restrict const  dlong  *  vmapM,
+                                  @restrict const  dfloat *  x,
+                                  @restrict const  dfloat *  y,
+                                  @restrict const  dfloat *  z,
+                                  @restrict const  dfloat *  phi,
+                                  @restrict dfloat *  cp){
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+    for(int t=0;t<1;++t;@inner(0)){
+      const dlong e = list[l];
+      int cnt = 0;
+      for (int f=0;f<p_Nfaces && cnt<p_NcontactPts;++f) {
+        if (!mpsIsWall(EToB[e*p_Nfaces+f])) continue;
+        const dlong sk = e*p_Nfaces*p_Nfp + f*p_Nfp;
+        for (int dir=0;dir<2;++dir) {
+          for (int line=0;line<p_Nq && cnt<p_NcontactPts;++line) {
+            for (int m=0;m<p_Nq-1;++m) {
+              // face node grid (a fastest): dir 0 runs along a at b = line, dir 1 along b at a = line
+              const int fa = (dir==0) ? line*p_Nq + m     : m*p_Nq + line;
+              const int fb = (dir==0) ? line*p_Nq + m + 1 : (m+1)*p_Nq + line;
+              const dlong ia = vmapM[sk+fa], ib = vmapM[sk+fb];
+              const dfloat pa = phi[ia], pb = phi[ib];
+              if (pa*pb <= 0.0 && pa != pb) {
+                const dfloat r = pa/(pa-pb);
+                const dlong c = (e*p_NcontactPts + cnt)*3;
+                cp[c+0] = x[ia] + r*(x[ib]-x[ia]);
+                cp[c+1] = y[ia] + r*(y[ib]-y[ia]);
+                cp[c+2] = z[ia] + r*(z[ib]-z[ia]);
+                ++cnt;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+#endif

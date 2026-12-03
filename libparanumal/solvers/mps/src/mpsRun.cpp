@@ -87,8 +87,7 @@ void mps_t::Run(){
 
     if (reinitEnabled) {
       bool doReinit = (reinitInterval > 0 && tstep % reinitInterval == 0);
-      if (!doReinit && reinitTolerance > 0.0 && tstep % reinitCheckInterval == 0)
-        doReinit = (GradientDeviation() > reinitTolerance);
+      if (!doReinit) doReinit = ReinitTriggered(tstep, time);
       if (doReinit) {
         Reinitialize();
         if (massCorrection) MassCorrection();

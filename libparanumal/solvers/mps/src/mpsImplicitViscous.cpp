@@ -38,6 +38,10 @@ void mps_t::PrecVelocitySolve(deviceMemory<dfloat>& o_rhs, deviceMemory<dfloat>&
   deviceMemory<dfloat> o_rhsU = platform.reserve<dfloat>(Ntotal);
   deviceMemory<dfloat> o_rhsV = platform.reserve<dfloat>(Ntotal);
   deviceMemory<dfloat> o_WH, o_rhsW;
+  if (mesh.dim==3) {
+    o_WH   = platform.reserve<dfloat>(Ntotal);
+    o_rhsW = platform.reserve<dfloat>(Ntotal);
+  }
 
   platform.linAlg().set(Ntotal*NVfields, (dfloat)0.0, o_out);
   const dfloat nu = flow.nu;
@@ -45,34 +49,31 @@ void mps_t::PrecVelocitySolve(deviceMemory<dfloat>& o_rhs, deviceMemory<dfloat>&
                          mesh.o_LIFT, mesh.o_MM, mesh.o_sM, mesh.o_vmapM, mesh.o_EToB, mesh.o_mapB, flow.vTau, T,
                          mesh.o_x, mesh.o_y, mesh.o_z, gamma/nu, nu, o_out, o_rhs,
                          o_UH, o_VH, o_WH, o_rhsU, o_rhsV, o_rhsW);
-  platform.linAlg().set(Ntotal, (dfloat)0.0, o_UH);
-  platform.linAlg().set(Ntotal, (dfloat)0.0, o_VH);
-  flow.uSolver.lambda = gamma/nu;
-  flow.vSolver.lambda = gamma/nu;
-  if (flow.vDisc_c0) {
-    elliptic_t* S[2] = {&flow.uSolver, &flow.vSolver};
-    linearSolver_t<dfloat>* L[2] = {&precULinearSolver, &precVLinearSolver};
-    deviceMemory<dfloat>* R[2] = {&o_rhsU, &o_rhsV};
-    deviceMemory<dfloat>* X[2] = {&o_UH, &o_VH};
-    for (int c=0;c<2;++c) {
+
+  elliptic_t* S[3] = {&flow.uSolver, &flow.vSolver, &flow.wSolver};
+  linearSolver_t<dfloat>* L[3] = {&precULinearSolver, &precVLinearSolver, &precWLinearSolver};
+  deviceMemory<dfloat>* R[3] = {&o_rhsU, &o_rhsV, &o_rhsW};
+  deviceMemory<dfloat>* X[3] = {&o_UH, &o_VH, &o_WH};
+  for (int c=0;c<NVfields;++c) {
+    platform.linAlg().set(Ntotal, (dfloat)0.0, *X[c]);
+    S[c]->lambda = gamma/nu;
+    if (flow.vDisc_c0) {
       deviceMemory<dfloat> o_G  = platform.reserve<dfloat>(S[c]->Ndofs+S[c]->Nhalo);
       deviceMemory<dfloat> o_GX = platform.reserve<dfloat>(S[c]->Ndofs+S[c]->Nhalo);
       S[c]->ogsMasked.Gather(o_G, *R[c], 1, ogs::Add, ogs::Trans);
       platform.linAlg().set(S[c]->Ndofs+S[c]->Nhalo, (dfloat)0.0, o_GX);
       S[c]->Solve(*L[c], o_GX, o_G, flow.velTOL, 5000, 0);
       S[c]->ogsMasked.Scatter(*X[c], o_GX, 1, ogs::NoTrans);
-      o_GX.free(); o_G.free();
+    } else {
+      S[c]->Solve(*L[c], *X[c], *R[c], flow.velTOL, 5000, 0);
     }
-  } else {
-    flow.uSolver.Solve(precULinearSolver, o_UH, o_rhsU, flow.velTOL, 5000, 0);
-    flow.vSolver.Solve(precVLinearSolver, o_VH, o_rhsV, flow.velTOL, 5000, 0);
   }
   flow.velocityBCKernel(mesh.Nelements, mesh.o_sgeo, mesh.o_vmapM, mesh.o_mapB, T,
                         mesh.o_x, mesh.o_y, mesh.o_z, nu, flow.vDisc_c0, o_UH, o_VH, o_WH, o_out);
 }
 
 // Implicit variable viscosity. The explicit step solved H U0 = f + V(u~), with H = gamma - nu0 Lap and the
-// viscous remainder V (mpsViscousQuad2D.okl). The implicit step requires (H - V) U = f, i.e. the correction
+// viscous remainder V (mpsViscous{Quad2D,Hex3D}.okl). The implicit step requires (H - V) U = f, i.e. the correction
 // d = U - U0 solves (H - V) d = r0 = V(U0) - V(u~). Right preconditioned flexible GMRES with z = H^{-1} v:
 // (H - V) z = v - V(z). At convergence all viscous terms are taken at t^{n+1} (BDF), with the properties of the step.
 void mps_t::ImplicitViscousSolve(deviceMemory<dfloat>& o_Uc, const dfloat gamma, const dfloat T){

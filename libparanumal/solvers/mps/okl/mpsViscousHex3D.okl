@@ -1,0 +1,621 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// Explicit viscous remainder on hexahedra (see mpsViscousQuad2D.okl):
+//   V = (1/rho) [ div(mu grad u) + (grad u)^T grad mu ] - nu0 Lap u
+// with DG strong-form gradients and divergences and central fluxes (BR1).
+// Step 1: S[c*3+d] = mu du_c/dx_d and S[9+c*3+d] = du_c/dx_d (18 fields); wall/inflow faces use the
+//         Dirichlet velocity as the trace, other faces the average.
+// Step 2: V from the divergences of the rows of S plus the nodal (grad u)^T grad mu; boundary faces use
+//         the interior trace.
+// Faces: t=-1 (0), s=-1 (1), r=+1 (2), s=+1 (3), r=-1 (4), t=+1 (5).
+
+// face node index of node (i,j,k) on face f, -1 if the node is not on f
+int mpsFaceNodeHex(const int f, const int i, const int j, const int k){
+  if (f==0 && k==0)      return j*p_Nq + i;
+  if (f==1 && j==0)      return k*p_Nq + i;
+  if (f==2 && i==p_Nq-1) return k*p_Nq + j;
+  if (f==3 && j==p_Nq-1) return k*p_Nq + i;
+  if (f==4 && i==0)      return k*p_Nq + j;
+  if (f==5 && k==p_Nq-1) return j*p_Nq + i;
+  return -1;
+}
+
+@kernel void mpsViscousGradHex3D(const dlong Nelements,
+                                 @restrict const  dfloat *  vgeo,
+                                 @restrict const  dfloat *  sgeo,
+                                 @restrict const  dfloat *  D,
+                                 @restrict const  dlong  *  vmapM,
+                                 @restrict const  dlong  *  vmapP,
+                                 @restrict const  int    *  EToB,
+                                 const dfloat time,
+                                 @restrict const  dfloat *  x,
+                                 @restrict const  dfloat *  y,
+                                 @restrict const  dfloat *  z,
+                                 const dfloat nu,
+                                 @restrict const  dfloat *  mu,
+                                 @restrict const  dfloat *  U,
+                                 @restrict dfloat *  S){
+
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_U[3][p_Nq][p_Nq][p_Nq];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0) s_D[j][i] = D[j*p_Nq+i];
+          const dlong id = e*p_Np*p_NVfields + k*p_Nq*p_Nq + j*p_Nq + i;
+          for (int c=0;c<3;++c) s_U[c][k][j][i] = U[id + c*p_Np];
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dlong gbase = e*p_Np*p_Nvgeo + n;
+          const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID], rz = vgeo[gbase+p_Np*p_RZID];
+          const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID], sz = vgeo[gbase+p_Np*p_SZID];
+          const dfloat tx = vgeo[gbase+p_Np*p_TXID], ty = vgeo[gbase+p_Np*p_TYID], tz = vgeo[gbase+p_Np*p_TZID];
+
+          dfloat g[3][3];
+          for (int c=0;c<3;++c) {
+            dfloat ur = 0, us = 0, ut = 0;
+            for(int m=0;m<p_Nq;++m){
+              ur += s_D[i][m]*s_U[c][k][j][m];
+              us += s_D[j][m]*s_U[c][k][m][i];
+              ut += s_D[k][m]*s_U[c][m][j][i];
+            }
+            g[c][0] = rx*ur + sx*us + tx*ut;
+            g[c][1] = ry*ur + sy*us + ty*ut;
+            g[c][2] = rz*ur + sz*us + tz*ut;
+          }
+
+          const dfloat uM = s_U[0][k][j][i], vM = s_U[1][k][j][i], wM = s_U[2][k][j][i];
+          for (int f=0;f<p_Nfaces;++f) {
+            const int fn = mpsFaceNodeHex(f, i, j, k);
+            if (fn < 0) continue;
+
+            const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+            const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+            const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+            const dfloat nz = sgeo[sk*p_Nsgeo+p_NZID];
+            const dfloat sc = sgeo[sk*p_Nsgeo+p_WIJID]*sgeo[sk*p_Nsgeo+p_SJID];
+            const dlong idP = vmapP[sk];
+            const dlong eP = idP/p_Np, nP = idP%p_Np;
+
+            dfloat du[3];
+            const int bc = EToB[f+p_Nfaces*e];
+            if (bc>0) {
+              dfloat uB = uM, vB = vM, wB = wM;
+              const dlong idM = vmapM[sk];
+              insVelocityDirichletConditions3D(bc, nu, time, x[idM], y[idM], z[idM], nx, ny, nz, uM, vM, wM, &uB, &vB, &wB);
+              du[0] = uB - uM; du[1] = vB - vM; du[2] = wB - wM;
+            } else {
+              du[0] = 0.5*(U[eP*p_Np*p_NVfields + 0*p_Np + nP] - uM);
+              du[1] = 0.5*(U[eP*p_Np*p_NVfields + 1*p_Np + nP] - vM);
+              du[2] = 0.5*(U[eP*p_Np*p_NVfields + 2*p_Np + nP] - wM);
+            }
+            for (int c=0;c<3;++c) {
+              g[c][0] += sc*du[c]*nx; g[c][1] += sc*du[c]*ny; g[c][2] += sc*du[c]*nz;
+            }
+          }
+
+          const dfloat m = mu[e*p_Np + n];
+          const dlong sid = e*p_Np*18 + n;
+          for (int c=0;c<3;++c)
+            for (int d=0;d<3;++d) {
+              S[sid + (c*3+d)*p_Np]   = m*g[c][d];
+              S[sid + (9+c*3+d)*p_Np] = g[c][d];
+            }
+        }
+      }
+    }
+  }
+}
+
+@kernel void mpsViscousDivHex3D(const dlong Nelements,
+                                @restrict const  dfloat *  vgeo,
+                                @restrict const  dfloat *  sgeo,
+                                @restrict const  dfloat *  D,
+                                @restrict const  dlong  *  vmapP,
+                                @restrict const  int    *  EToB,
+                                const dfloat nu0,
+                                @restrict const  dfloat *  rho,
+                                @restrict const  dfloat *  gradMu,
+                                @restrict const  dfloat *  S,
+                                @restrict dfloat *  V){
+
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_S[18][p_Np];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0) s_D[j][i] = D[j*p_Nq+i];
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          for (int f=0;f<18;++f) s_S[f][n] = S[e*p_Np*18 + f*p_Np + n];
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dlong gbase = e*p_Np*p_Nvgeo + n;
+          const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID], rz = vgeo[gbase+p_Np*p_RZID];
+          const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID], sz = vgeo[gbase+p_Np*p_SZID];
+          const dfloat tx = vgeo[gbase+p_Np*p_TXID], ty = vgeo[gbase+p_Np*p_TYID], tz = vgeo[gbase+p_Np*p_TZID];
+
+          // row r (0..5) is the vector field (S[3r], S[3r+1], S[3r+2]): mu grad u_c (r = c), grad u_c (r = 3+c)
+          dfloat div[6];
+          for (int r=0;r<6;++r) {
+            dfloat d = 0.0;
+            for (int comp=0;comp<3;++comp) {
+              const int fld = 3*r + comp;
+              dfloat fr = 0, fs = 0, ft = 0;
+              for(int m=0;m<p_Nq;++m){
+                fr += s_D[i][m]*s_S[fld][k*p_Nq*p_Nq + j*p_Nq + m];
+                fs += s_D[j][m]*s_S[fld][k*p_Nq*p_Nq + m*p_Nq + i];
+                ft += s_D[k][m]*s_S[fld][m*p_Nq*p_Nq + j*p_Nq + i];
+              }
+              if (comp==0) d += rx*fr + sx*fs + tx*ft;
+              if (comp==1) d += ry*fr + sy*fs + ty*ft;
+              if (comp==2) d += rz*fr + sz*fs + tz*ft;
+            }
+            div[r] = d;
+          }
+
+          for (int f=0;f<p_Nfaces;++f) {
+            const int fn = mpsFaceNodeHex(f, i, j, k);
+            if (fn < 0) continue;
+            if (EToB[f+p_Nfaces*e] > 0) continue; // interior trace on boundaries
+
+            const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+            const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+            const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+            const dfloat nz = sgeo[sk*p_Nsgeo+p_NZID];
+            const dfloat sc = sgeo[sk*p_Nsgeo+p_WIJID]*sgeo[sk*p_Nsgeo+p_SJID];
+            const dlong idP = vmapP[sk];
+            const dlong eP = idP/p_Np, nP = idP%p_Np;
+            for (int r=0;r<6;++r) {
+              const dfloat jx = S[eP*p_Np*18 + (3*r+0)*p_Np + nP] - s_S[3*r+0][n];
+              const dfloat jy = S[eP*p_Np*18 + (3*r+1)*p_Np + nP] - s_S[3*r+1][n];
+              const dfloat jz = S[eP*p_Np*18 + (3*r+2)*p_Np + nP] - s_S[3*r+2][n];
+              div[r] += sc*0.5*(nx*jx + ny*jy + nz*jz);
+            }
+          }
+
+          // (grad u)^T grad mu: B_c = sum_d mu_d du_d/dx_c
+          const dlong id = e*p_Np*p_NVfields + n;
+          const dfloat gm[3] = {gradMu[id + 0*p_Np], gradMu[id + 1*p_Np], gradMu[id + 2*p_Np]};
+          const dfloat irho = 1.0/rho[e*p_Np + n];
+          for (int c=0;c<3;++c) {
+            dfloat B = 0.0;
+            for (int d=0;d<3;++d) B += gm[d]*s_S[9 + d*3 + c][n];
+            V[id + c*p_Np] = (div[c] + B)*irho - nu0*div[3+c];
+          }
+        }
+      }
+    }
+  }
+}
+
+// Curvature kappa = div n on hexahedra (see mpsCurvatureQuad2D), central fluxes, interior trace on boundaries,
+// clipped to |kappa| <= kappaMax
+@kernel void mpsCurvatureHex3D(const dlong Nelements,
+                               @restrict const  dfloat *  vgeo,
+                               @restrict const  dfloat *  sgeo,
+                               @restrict const  dfloat *  D,
+                               @restrict const  dlong  *  vmapP,
+                               @restrict const  int    *  EToB,
+                               const dfloat kappaMax,
+                               @restrict const  dfloat *  N,
+                               @restrict dfloat *  kappa){
+
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_n[3][p_Nq][p_Nq][p_Nq];
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          if (k==0) s_D[j][i] = D[j*p_Nq+i];
+          const dlong id = e*p_Np*p_NVfields + k*p_Nq*p_Nq + j*p_Nq + i;
+          for (int c=0;c<3;++c) s_n[c][k][j][i] = N[id + c*p_Np];
+        }
+      }
+    }
+
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          const dlong gbase = e*p_Np*p_Nvgeo + n;
+          const dfloat G[3][3] = {{vgeo[gbase+p_Np*p_RXID], vgeo[gbase+p_Np*p_SXID], vgeo[gbase+p_Np*p_TXID]},
+                                  {vgeo[gbase+p_Np*p_RYID], vgeo[gbase+p_Np*p_SYID], vgeo[gbase+p_Np*p_TYID]},
+                                  {vgeo[gbase+p_Np*p_RZID], vgeo[gbase+p_Np*p_SZID], vgeo[gbase+p_Np*p_TZID]}};
+          dfloat div = 0.0;
+          for (int c=0;c<3;++c) {
+            dfloat dr = 0, ds = 0, dt = 0;
+            for(int m=0;m<p_Nq;++m){
+              dr += s_D[i][m]*s_n[c][k][j][m];
+              ds += s_D[j][m]*s_n[c][k][m][i];
+              dt += s_D[k][m]*s_n[c][m][j][i];
+            }
+            div += G[c][0]*dr + G[c][1]*ds + G[c][2]*dt;
+          }
+
+          for (int f=0;f<p_Nfaces;++f) {
+            const int fn = mpsFaceNodeHex(f, i, j, k);
+            if (fn < 0) continue;
+            if (EToB[f+p_Nfaces*e] > 0) continue;
+
+            const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+            const dfloat fnx = sgeo[sk*p_Nsgeo+p_NXID];
+            const dfloat fny = sgeo[sk*p_Nsgeo+p_NYID];
+            const dfloat fnz = sgeo[sk*p_Nsgeo+p_NZID];
+            const dfloat sc = sgeo[sk*p_Nsgeo+p_WIJID]*sgeo[sk*p_Nsgeo+p_SJID];
+            const dlong idP = vmapP[sk];
+            const dlong eP = idP/p_Np, nP = idP%p_Np;
+            const dlong bP = eP*p_Np*p_NVfields + nP;
+            div += sc*0.5*(fnx*(N[bP + 0*p_Np] - s_n[0][k][j][i])
+                         + fny*(N[bP + 1*p_Np] - s_n[1][k][j][i])
+                         + fnz*(N[bP + 2*p_Np] - s_n[2][k][j][i]));
+          }
+
+          if (kappaMax > 0.0) div = (div > kappaMax) ? kappaMax : ((div < -kappaMax) ? -kappaMax : div);
+          kappa[e*p_Np + n] = div;
+        }
+      }
+    }
+  }
+}
+
+// phi <- phiOld + beta w (phi - phiOld), w = 1 within L of a wall, cosine taper to 0 at 2L
+@kernel void mpsWallBlend(const dlong N,
+                          const dfloat beta,
+                          const dfloat L,
+                          @restrict const  dfloat *  wallDist,
+                          @restrict const  dfloat *  phiOld,
+                          @restrict dfloat *  phi){
+  for(dlong n=0;n<N;++n;@tile(256,@outer,@inner)){
+    const dfloat dw = wallDist[n];
+    const dfloat w = (dw <= L) ? 1.0 : ((dw >= 2.0*L) ? 0.0 : 0.5*(1.0 + cos(M_PI*(dw-L)/L)));
+    phi[n] = phiOld[n] + beta*w*(phi[n] - phiOld[n]);
+  }
+}
+
+// wall faces for the wall treatments: boundary flags listed in WALL BOUNDARY FLAGS (bit mask p_wallMask)
+#ifndef mpsIsWall
+#define mpsIsWall(bc) ((bc)>0 && (((p_wallMask)>>(bc))&1))
+#endif
+#ifndef mpsIsSym
+#define mpsIsSym(bc) ((bc)>0 && (((p_symMask)>>(bc))&1))
+#endif
+
+// Least squares curvature on hexahedra (see mpsCurvatureLSQQuad2D): full cubic in scaled coordinates
+// X = (x-xc)/L, Y, Z (20 terms), fitted to phi at the nodes of the element (weight 1), of its face neighbours in the band
+// (weight wNbr) and, with wallMirror, at the mirror images of its nodes at wall faces (weight wMirror, values shifted for the
+// contact angle). At every node: closest point of the fitted zero level (two Newton steps) and
+//   kappa = (|grad p|^2 tr(H) - grad p^T H grad p)/|grad p|^3 = div(grad p/|grad p|) there, clipped to |kappa| <= kappaMax.
+#define p_Nfit3 20
+
+// exponents (a,b,c) of the r-th monomial X^a Y^b Z^c, a+b+c <= 3 (by total degree, then decreasing a and b)
+void mpsFitExp(const int r, int *a, int *b, int *c){
+  int cnt = 0;
+  for (int d=0;d<=3;++d)
+    for (int ea=d;ea>=0;--ea)
+      for (int eb=d-ea;eb>=0;--eb) {
+        if (cnt==r) { *a = ea; *b = eb; *c = d-ea-eb; }
+        ++cnt;
+      }
+}
+
+dfloat mpsIpow(const dfloat v, const int k){
+  return (k==0) ? 1.0 : ((k==1) ? v : ((k==2) ? v*v : v*v*v));
+}
+
+void mpsFitBasis3(const dfloat X, const dfloat Y, const dfloat Z, dfloat *b){
+  for (int r=0;r<p_Nfit3;++r) {
+    int ea = 0, eb = 0, ec = 0;
+    mpsFitExp(r, &ea, &eb, &ec);
+    b[r] = mpsIpow(X, ea)*mpsIpow(Y, eb)*mpsIpow(Z, ec);
+  }
+}
+
+// value, gradient and Hessian of the fitted cubic at (X,Y,Z); H row-major 3x3
+dfloat mpsDpow(const dfloat v, const int k, const int d){
+  // d-th derivative of v^k
+  if (d > k) return 0.0;
+  dfloat c = 1.0;
+  for (int i=0;i<d;++i) c *= 1.0*(k-i);
+  return c*mpsIpow(v, k-d);
+}
+
+void mpsFitEval3(const dfloat *a, const dfloat X, const dfloat Y, const dfloat Z,
+                 dfloat *pv, dfloat *g, dfloat *H){
+  dfloat p0 = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+  dfloat hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
+  for (int r=0;r<p_Nfit3;++r) {
+    int ea = 0, eb = 0, ec = 0;
+    mpsFitExp(r, &ea, &eb, &ec);
+    const dfloat c = a[r];
+    p0  = p0  + c*mpsDpow(X,ea,0)*mpsDpow(Y,eb,0)*mpsDpow(Z,ec,0);
+    gx  = gx  + c*mpsDpow(X,ea,1)*mpsDpow(Y,eb,0)*mpsDpow(Z,ec,0);
+    gy  = gy  + c*mpsDpow(X,ea,0)*mpsDpow(Y,eb,1)*mpsDpow(Z,ec,0);
+    gz  = gz  + c*mpsDpow(X,ea,0)*mpsDpow(Y,eb,0)*mpsDpow(Z,ec,1);
+    hxx = hxx + c*mpsDpow(X,ea,2)*mpsDpow(Y,eb,0)*mpsDpow(Z,ec,0);
+    hyy = hyy + c*mpsDpow(X,ea,0)*mpsDpow(Y,eb,2)*mpsDpow(Z,ec,0);
+    hzz = hzz + c*mpsDpow(X,ea,0)*mpsDpow(Y,eb,0)*mpsDpow(Z,ec,2);
+    hxy = hxy + c*mpsDpow(X,ea,1)*mpsDpow(Y,eb,1)*mpsDpow(Z,ec,0);
+    hxz = hxz + c*mpsDpow(X,ea,1)*mpsDpow(Y,eb,0)*mpsDpow(Z,ec,1);
+    hyz = hyz + c*mpsDpow(X,ea,0)*mpsDpow(Y,eb,1)*mpsDpow(Z,ec,1);
+  }
+  pv[0] = p0;
+  g[0] = gx; g[1] = gy; g[2] = gz;
+  H[0] = hxx; H[1] = hxy; H[2] = hxz;
+  H[3] = hxy; H[4] = hyy; H[5] = hyz;
+  H[6] = hxz; H[7] = hyz; H[8] = hzz;
+}
+
+// |grad phi| scale of the contact angle mirror shift (see mpsMirrorScale of the 2D kernel); one thread.
+// wallMirror 2: least squares plane on the element nodes (symmetric GLL grid: diagonal normal matrix);
+// wallMirror 3: |tangential grad phi|/sin(theta) at the wall face node with the smallest |phi| (DG gradient of the element;
+// the 2D kernel uses the derivative of the wall trace at its zero)
+dfloat mpsMirrorScaleHex(const dlong e, const dfloat *x, const dfloat *y, const dfloat *z, const int *EToB,
+                         const dlong *vmapM, const dfloat *sgeo, const dfloat *vgeo, const dfloat *D,
+                         const int wallMirror, const dfloat cosTheta, const dfloat L,
+                         const dfloat xc, const dfloat yc, const dfloat zc, const dfloat *phi){
+  dfloat gscale = 1.0;
+  if (wallMirror == 2) {
+    dfloat sxp = 0.0, syp = 0.0, szp = 0.0, sxx = 0.0, syy = 0.0, szz = 0.0;
+    for (int m=0;m<p_Np;++m) {
+      const dfloat Xm = (x[e*p_Np+m]-xc)/L, Ym = (y[e*p_Np+m]-yc)/L, Zm = (z[e*p_Np+m]-zc)/L, pm = phi[e*p_Np+m];
+      sxp += Xm*pm; syp += Ym*pm; szp += Zm*pm; sxx += Xm*Xm; syy += Ym*Ym; szz += Zm*Zm;
+    }
+    const dfloat gx = sxp/sxx, gy = syp/syy, gz = szp/szz;
+    gscale = sqrt(gx*gx + gy*gy + gz*gz)/L;
+    gscale = (gscale < 0.5) ? 0.5 : ((gscale > 2.0) ? 2.0 : gscale);
+  }
+  if (wallMirror == 3) {
+    const dfloat sinTheta = sqrt(fmax(1.0 - cosTheta*cosTheta, 1e-12));
+    dfloat pbest = 1e30; dlong skb = -1;
+    for (int f=0;f<p_Nfaces;++f) {
+      if (!mpsIsWall(EToB[e*p_Nfaces+f])) continue;
+      for (int i=0;i<p_Nfp;++i) {
+        const dlong sk = e*p_Nfaces*p_Nfp + f*p_Nfp + i;
+        const dfloat pa = fabs(phi[vmapM[sk]]);
+        if (pa < pbest) { pbest = pa; skb = sk; }
+      }
+    }
+    if (skb >= 0) {
+      const int nw = (int)(vmapM[skb] - e*p_Np);
+      const int i = nw%p_Nq, j = (nw/p_Nq)%p_Nq, k = nw/(p_Nq*p_Nq);
+      dfloat dr = 0.0, ds = 0.0, dt = 0.0;
+      for (int m=0;m<p_Nq;++m) {
+        dr += D[i*p_Nq+m]*phi[e*p_Np + k*p_Nq*p_Nq + j*p_Nq + m];
+        ds += D[j*p_Nq+m]*phi[e*p_Np + k*p_Nq*p_Nq + m*p_Nq + i];
+        dt += D[k*p_Nq+m]*phi[e*p_Np + m*p_Nq*p_Nq + j*p_Nq + i];
+      }
+      const dlong gid = e*p_Np*p_Nvgeo + nw;
+      const dfloat g[3] = {vgeo[gid+p_RXID*p_Np]*dr + vgeo[gid+p_SXID*p_Np]*ds + vgeo[gid+p_TXID*p_Np]*dt,
+                           vgeo[gid+p_RYID*p_Np]*dr + vgeo[gid+p_SYID*p_Np]*ds + vgeo[gid+p_TYID*p_Np]*dt,
+                           vgeo[gid+p_RZID*p_Np]*dr + vgeo[gid+p_SZID*p_Np]*ds + vgeo[gid+p_TZID*p_Np]*dt};
+      const dfloat nv[3] = {sgeo[skb*p_Nsgeo+p_NXID], sgeo[skb*p_Nsgeo+p_NYID], sgeo[skb*p_Nsgeo+p_NZID]};
+      const dfloat gn = g[0]*nv[0] + g[1]*nv[1] + g[2]*nv[2];
+      const dfloat gt = sqrt(fmax(g[0]*g[0] + g[1]*g[1] + g[2]*g[2] - gn*gn, 0.0));
+      gscale = gt/sinTheta;
+      gscale = (gscale < 0.5) ? 0.5 : ((gscale > 2.0) ? 2.0 : gscale);
+    }
+  }
+  return gscale;
+}
+
+@kernel void mpsCurvatureLSQHex3D(const dlong Nlist,
+                                  @restrict const  dlong  *  list,
+                                  const dlong Nelements,
+                                  @restrict const  long long int *  EToE,
+                                  @restrict const  int    *  elementLayer,
+                                  @restrict const  dfloat *  x,
+                                  @restrict const  dfloat *  y,
+                                  @restrict const  dfloat *  z,
+                                  @restrict const  int    *  EToB,
+                                  @restrict const  dlong  *  vmapM,
+                                  @restrict const  dfloat *  sgeo,
+                                  @restrict const  dfloat *  vgeo,
+                                  @restrict const  dfloat *  D,
+                                  const int wallMirror,
+                                  const dfloat cosTheta,
+                                  const dfloat wMirror,
+                                  const dfloat L,
+                                  const dfloat kappaMax,
+                                  const dfloat wNbr,
+                                  @restrict const  dfloat *  phi,
+                                  @restrict dfloat *  kappa){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_M[p_Nfit3][p_Nfit3+1];
+    @shared dfloat s_B[p_Np][p_Nfit3+1];    // basis at the chunk points, and phi in the last column
+    @shared dfloat s_a[p_Nfit3];
+    @shared dfloat s_c[3];
+    @shared dfloat s_w[1];
+    @shared int    s_sym[1];               // the current mirror chunk is a symmetry plane (no contact angle shift)
+    @shared dlong  s_ee[1];
+    @shared dfloat s_g[1];
+    @shared int s_ok[1];
+    @shared int s_piv[1];
+
+    const dlong e = list[l];
+    const int active = (elementLayer[e] >= 0 && elementLayer[e] <= 1);
+
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      if (active) {
+        for (int q=n;q<p_Nfit3*(p_Nfit3+1);q+=p_Np) s_M[q/(p_Nfit3+1)][q%(p_Nfit3+1)] = 0.0;
+        if (n==0) {
+          dfloat xc = 0.0, yc = 0.0, zc = 0.0;
+          for (int m=0;m<p_Np;++m) { xc += x[e*p_Np+m]; yc += y[e*p_Np+m]; zc += z[e*p_Np+m]; }
+          xc /= p_Np; yc /= p_Np; zc /= p_Np;
+          s_c[0] = xc; s_c[1] = yc; s_c[2] = zc;
+          s_g[0] = wallMirror ? mpsMirrorScaleHex(e, x, y, z, EToB, vmapM, sgeo, vgeo, D, wallMirror, cosTheta, L, xc, yc, zc, phi) : 1.0;
+        }
+      }
+    }
+
+    // chunks f = -1 (element), 0..5 (face neighbours in the band), 6..11 (mirror images at wall faces 0..5)
+    for (int f=-1;f<2*p_Nfaces;++f) {
+
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (n==0) {
+          dlong ee = e;
+          dfloat wgt = 0.0;
+          int sym = 0;
+          if (active) {
+            if (f<0) {
+              wgt = 1.0;
+            } else if (f<p_Nfaces) {
+              const long long int eP = EToE[e*p_Nfaces+f];
+              if (!(eP < 0 || eP >= Nelements || elementLayer[eP] < 0)) { ee = (dlong) eP; wgt = wNbr; }
+            } else {
+              const int bcf = EToB[e*p_Nfaces+f-p_Nfaces];
+              if (wallMirror && mpsIsWall(bcf)) wgt = wMirror;
+              else if (mpsIsSym(bcf)) { wgt = 1.0; sym = 1; }
+            }
+          }
+          s_sym[0] = sym;
+          s_ee[0] = ee;
+          s_w[0] = (f<p_Nfaces && wgt <= 0.0) ? 0.0 : wgt;
+        }
+      }
+
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (s_w[0] != 0.0) {
+          const dlong ee = s_ee[0];
+          dfloat bb[p_Nfit3];
+          dfloat pv;
+          if (f<p_Nfaces) {
+            mpsFitBasis3((x[ee*p_Np+n]-s_c[0])/L, (y[ee*p_Np+n]-s_c[1])/L, (z[ee*p_Np+n]-s_c[2])/L, bb);
+            pv = phi[ee*p_Np+n];
+          } else {
+            // mirror image at the wall face: phi(Rx) = phi(x) + 2 dn g cos(theta), dn = (x - x_f).n_w <= 0
+            const dlong sk = e*p_Nfaces*p_Nfp + (f-p_Nfaces)*p_Nfp;
+            const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID], ny = sgeo[sk*p_Nsgeo+p_NYID], nz = sgeo[sk*p_Nsgeo+p_NZID];
+            const dlong idF = vmapM[sk];
+            const dfloat xm = x[e*p_Np+n], ym = y[e*p_Np+n], zm = z[e*p_Np+n];
+            const dfloat dn = (xm-x[idF])*nx + (ym-y[idF])*ny + (zm-z[idF])*nz;
+            mpsFitBasis3((xm-2.0*dn*nx-s_c[0])/L, (ym-2.0*dn*ny-s_c[1])/L, (zm-2.0*dn*nz-s_c[2])/L, bb);
+            pv = phi[e*p_Np+n] + (s_sym[0] ? 0.0 : 2.0*dn*s_g[0]*cosTheta);
+          }
+          for (int r=0;r<p_Nfit3;++r) s_B[n][r] = bb[r];
+          s_B[n][p_Nfit3] = pv;
+        }
+      }
+
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (s_w[0] != 0.0) {
+          const dfloat wgt = s_w[0];
+          for (int q=n;q<p_Nfit3*(p_Nfit3+1);q+=p_Np) {
+            const int r = q/(p_Nfit3+1), c = q%(p_Nfit3+1);
+            dfloat Mrc = s_M[r][c];
+            for (int m=0;m<p_Np;++m) Mrc += wgt*s_B[m][r]*s_B[m][c];
+            s_M[r][c] = Mrc;
+          }
+        }
+      }
+    }
+
+    // Gaussian elimination with partial pivoting
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      if (n==0) s_ok[0] = active;
+    }
+    for (int k=0;k<p_Nfit3;++k) {
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        if (n==0 && s_ok[0]) {
+          int piv = k; dfloat amax = fabs(s_M[k][k]);
+          for (int r=k+1;r<p_Nfit3;++r) if (fabs(s_M[r][k]) > amax) { amax = fabs(s_M[r][k]); piv = r; }
+          if (amax < 1e-14) s_ok[0] = 0;
+          s_piv[0] = piv;
+        }
+      }
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        const int piv = s_piv[0];
+        if (s_ok[0] && piv != k && n<=p_Nfit3) { const dfloat t = s_M[k][n]; s_M[k][n] = s_M[piv][n]; s_M[piv][n] = t; }
+      }
+      for(int n=0;n<p_Np;++n;@inner(0)){
+        const int r = k+1+n;
+        if (s_ok[0] && r<p_Nfit3) {
+          const dfloat fct = s_M[r][k]/s_M[k][k];
+          for (int c=k;c<=p_Nfit3;++c) s_M[r][c] -= fct*s_M[k][c];
+        }
+      }
+    }
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      if (n==0 && s_ok[0]) {
+        for (int k=p_Nfit3-1;k>=0;--k) {
+          dfloat sum = s_M[k][p_Nfit3];
+          for (int c=k+1;c<p_Nfit3;++c) sum -= s_M[k][c]*s_a[c];
+          s_a[k] = sum/s_M[k][k];
+        }
+      }
+    }
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      const dlong id = e*p_Np + n;
+      dfloat kap = 0.0;
+      if (s_ok[0]) {
+        dfloat P[3];
+        P[0] = (x[id]-s_c[0])/L; P[1] = (y[id]-s_c[1])/L; P[2] = (z[id]-s_c[2])/L;
+        const dfloat P00 = P[0], P01 = P[1], P02 = P[2];
+        dfloat pv[1];
+        dfloat g[3];
+        dfloat H[9];
+        for (int it=0;it<2;++it) {
+          mpsFitEval3(s_a, P[0], P[1], P[2], pv, g, H);
+          const dfloat g2 = g[0]*g[0] + g[1]*g[1] + g[2]*g[2];
+          if (g2 < 1e-24) break;
+          for (int c=0;c<3;++c) P[c] -= pv[0]*g[c]/g2;
+        }
+        if (fabs(P[0]) > 2.0 || fabs(P[1]) > 2.0 || fabs(P[2]) > 2.0) { P[0] = P00; P[1] = P01; P[2] = P02; }
+        mpsFitEval3(s_a, P[0], P[1], P[2], pv, g, H);
+        const dfloat g2 = g[0]*g[0] + g[1]*g[1] + g[2]*g[2];
+        if (g2 > 1e-24) {
+          dfloat gHg = 0.0;
+          for (int c=0;c<3;++c) for (int d=0;d<3;++d) gHg += g[c]*H[3*c+d]*g[d];
+          kap = (g2*(H[0] + H[4] + H[8]) - gHg)/(g2*sqrt(g2))/L;
+        }
+        if (kappaMax > 0.0) kap = (kap > kappaMax) ? kappaMax : ((kap < -kappaMax) ? -kappaMax : kap);
+      }
+      kappa[id] = kap;
+    }
+  }
+}

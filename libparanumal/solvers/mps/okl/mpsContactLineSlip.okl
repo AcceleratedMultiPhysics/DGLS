@@ -1,0 +1,96 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+#if p_dim==2
+// Local slip at contact lines (CONTACT LINE SLIP WIDTH > 0). Every wall face of the mesh (original flag 1) on which the
+// level set comes closer than width to zero, min |phi| < width over the face nodes, gets the free-slip flag of its
+// orientation (4: wall normal to x, u = 0 and v free; 5: wall normal to y, v = 0 and u free) for this step; the other
+// faces keep their original flag. The flags go to the mesh (ins/mps boundary data) and to the u and v Helmholtz
+// solvers (Dirichlet 1 / Neumann 2), so that the face is treated exactly as a slip wall of the mesh.
+@kernel void mpsContactLineSlip(const dlong Nelements,
+                                const dfloat width,
+                                @restrict const int    *EToB0,
+                                @restrict const dlong  *vmapM,
+                                @restrict const dfloat *sgeo,
+                                @restrict const dfloat *phi,
+                                @restrict int *EToB,
+                                @restrict int *EToBu,
+                                @restrict int *EToBv){
+
+  for(dlong ef=0; ef<Nelements*p_Nfaces; ++ef; @tile(64, @outer, @inner)){
+    const int bc0 = EToB0[ef];
+    if (bc0==1) {
+      dfloat pmin = 1e30;
+      for (int n=0;n<p_Nfp;++n) {
+        const dfloat p = fabs(phi[vmapM[ef*p_Nfp+n]]);
+        pmin = (p < pmin) ? p : pmin;
+      }
+      const dlong sk = ef*p_Nfp + p_Nfp/2;
+      const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID], ny = sgeo[sk*p_Nsgeo+p_NYID];
+      const int code = (pmin < width) ? ((fabs(ny) >= fabs(nx)) ? 5 : 4) : 1;
+      EToB[ef]  = code;
+      EToBu[ef] = (code==5) ? 2 : 1;
+      EToBv[ef] = (code==4) ? 2 : 1;
+    }
+  }
+}
+#endif
+
+#if p_dim==3
+// Local slip at contact lines on hexahedra (see above): a wall face (original flag 1) with min |phi| < width gets the slip
+// flag of its dominant normal direction (4: x, 5: y, 6: z); the velocity component normal to it stays Dirichlet (1) in
+// its Helmholtz solver and the tangential ones become Neumann (2).
+@kernel void mpsContactLineSlip(const dlong Nelements,
+                                const dfloat width,
+                                @restrict const int    *EToB0,
+                                @restrict const dlong  *vmapM,
+                                @restrict const dfloat *sgeo,
+                                @restrict const dfloat *phi,
+                                @restrict int *EToB,
+                                @restrict int *EToBu,
+                                @restrict int *EToBv,
+                                @restrict int *EToBw){
+
+  for(dlong ef=0; ef<Nelements*p_Nfaces; ++ef; @tile(64, @outer, @inner)){
+    const int bc0 = EToB0[ef];
+    if (bc0==1) {
+      dfloat pmin = 1e30;
+      for (int n=0;n<p_Nfp;++n) {
+        const dfloat p = fabs(phi[vmapM[ef*p_Nfp+n]]);
+        pmin = (p < pmin) ? p : pmin;
+      }
+      const dlong sk = ef*p_Nfp + p_Nfp/2;
+      const dfloat ax = fabs(sgeo[sk*p_Nsgeo+p_NXID]), ay = fabs(sgeo[sk*p_Nsgeo+p_NYID]), az = fabs(sgeo[sk*p_Nsgeo+p_NZID]);
+      const int dirc = (ax >= ay && ax >= az) ? 4 : ((ay >= az) ? 5 : 6);
+      const int code = (pmin < width) ? dirc : 1;
+      EToB[ef]  = code;
+      EToBu[ef] = (code==5 || code==6) ? 2 : 1;
+      EToBv[ef] = (code==4 || code==6) ? 2 : 1;
+      EToBw[ef] = (code==4 || code==5) ? 2 : 1;
+    }
+  }
+}
+#endif
