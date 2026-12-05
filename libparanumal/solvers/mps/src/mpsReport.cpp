@@ -183,7 +183,7 @@ static void SharpMeasures3D(const mesh_t& mesh, const memory<dfloat>& phi, const
 
 void mps_t::Report(dfloat time, int tstep){
 
-  static int frame=0;
+  int& frame = outputFrame;   // frame number of the VTU files (continued by a restart)
 
   dfloat errL2, errInf, errL1H, area, areaExact;
   LevelSetErrors(time, errL2, errInf, errL1H, area, areaExact);
@@ -207,6 +207,9 @@ void mps_t::Report(dfloat time, int tstep){
     for (dlong n=0;n<N;++n) hy[n] = mesh.y[n];
     const bool is3D = (mesh.dim==3);
     dfloat umax=0, ke=0, pin=0, win=0, pout=0, wout=0, Hint=0, yH=0, vH=0, zH=0, wH=0;
+    dfloat vol=0, wAll=0, wLiq=0, rhoW=0, wGas=0;   // swarm/channel: mixture, liquid, gas mean velocity along gravity
+    const dfloat ga[3] = {std::fabs(gravX), std::fabs(gravY), std::fabs(gravZ)};
+    const int gidx = (ga[0] >= ga[1] && ga[0] >= ga[2]) ? 0 : ((ga[1] >= ga[2] || NVfields < 3) ? 1 : 2);
     dfloat exmin=1e30, exmax=-1e30, eymin=1e30, eymax=-1e30, ezmin=1e30, ezmax=-1e30;
     for (dlong e=0;e<mesh.Nelements;++e)
       for (int n=0;n<mesh.Np;++n) {
@@ -220,6 +223,10 @@ void mps_t::Report(dfloat time, int tstep){
         Hint += w*hH[id]; yH += w*hH[id]*hy[id]; vH += w*hH[id]*v;
         if (is3D) {
           zH += w*hH[id]*mesh.z[id]; wH += w*hH[id]*hu[e*mesh.Np*NVfields+2*mesh.Np+n];
+        }
+        {
+          const dfloat wv = hu[e*mesh.Np*NVfields+gidx*mesh.Np+n];   // velocity component along gravity
+          vol += w; wAll += w*wv; wLiq += w*(1.0-hH[id])*wv; rhoW += w*hrho[id]*wv; wGas += w*hH[id]*wv;
         }
         if (hH[id] > 0.5) {
           exmin = std::min(exmin, mesh.x[id]); exmax = std::max(exmax, mesh.x[id]);
@@ -238,6 +245,16 @@ void mps_t::Report(dfloat time, int tstep){
     comm.Allreduce(eymin, Comm::Min); comm.Allreduce(eymax, Comm::Max);
     comm.Allreduce(zH, Comm::Sum);    comm.Allreduce(wH, Comm::Sum);
     comm.Allreduce(ezmin, Comm::Min); comm.Allreduce(ezmax, Comm::Max);
+    comm.Allreduce(vol, Comm::Sum); comm.Allreduce(wAll, Comm::Sum); comm.Allreduce(wLiq, Comm::Sum);
+    comm.Allreduce(rhoW, Comm::Sum); comm.Allreduce(wGas, Comm::Sum);
+    // GRAVITY MEAN DENSITY (periodic swarm, bubbly channel): void fraction, mean velocity along gravity of the gas
+    // (inside), of the liquid and of the mixture (the bulk velocity of a channel), slip w_gas - w_liquid, mean density and
+    // momentum per volume along gravity
+    if (mesh.rank==0 && gravityMeanDensity) {
+      const dfloat alpha = Hint/vol, wg = Hint>0 ? wGas/Hint : 0.0, wl = (vol>Hint) ? wLiq/(vol-Hint) : 0.0;
+      printf("%10.5f (%6d): swarm alpha %.6f, w gas %.6f, w liquid %.6f, w mixture %.6f, slip %.6f, rho mean %.6f, momentum %.3e\n",
+             time, tstep, alpha, wg, wl, wAll/vol, wg-wl, rhoMean, rhoW/vol);
+    }
     if (mesh.rank==0 && levelSetMotion==2)
       printf("%10.5f (%6d): inside area %.8e, centroid y %.6f, rise velocity %.6f, extent x [%.5f,%.5f] y [%.5f,%.5f], LS substeps %d, reinits %d, rebuilds %d\n",
              time, tstep, Hint, Hint>0?yH/Hint:0.0, Hint>0?vH/Hint:0.0, exmin, exmax, eymin, eymax,

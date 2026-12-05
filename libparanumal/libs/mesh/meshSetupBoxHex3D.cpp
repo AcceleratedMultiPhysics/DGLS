@@ -32,8 +32,18 @@ void mesh_t::SetupBoxHex3D(){
 
   // find a factorization size = size_x*size_y*size_z such that
   //  size_x>=size_y>=size_z are all 'close' to one another
+  // (BOX RANKS Z > 0: that many ranks along z, the rest split over x and y)
   int size_x, size_y, size_z;
-  Factor3(size, size_x, size_y, size_z);
+  int ranksZ = 0;
+  settings.getSetting("BOX RANKS Z", ranksZ);
+  if (ranksZ > 0) {
+    LIBP_ABORT("BOX RANKS Z (" << ranksZ << ") does not divide the number of ranks (" << size << ")",
+               size % ranksZ != 0);
+    size_z = ranksZ;
+    Factor2(size/ranksZ, size_x, size_y);
+  } else {
+    Factor3(size, size_x, size_y, size_z);
+  }
 
   //determine (x,y,z) rank coordinates for this processes
   int rank_x=-1, rank_y=-1, rank_z=-1;
@@ -71,7 +81,14 @@ void mesh_t::SetupBoxHex3D(){
   int boundaryFlag;
   settings.getSetting("BOX BOUNDARY FLAG", boundaryFlag);
 
-  const int periodicFlag = (boundaryFlag == -1) ? 1 : 0;
+  // periodic directions: BOX BOUNDARY FLAG -1 makes all three periodic; BOX PERIODIC (e.g. XY) selects some of them,
+  // and the faces of the other directions get BOX BOUNDARY FLAG
+  std::string periodicDirs;
+  settings.getSetting("BOX PERIODIC", periodicDirs);
+  const bool allPeriodic = (boundaryFlag == -1);
+  const int periodicX = (allPeriodic || periodicDirs.find('X') != std::string::npos) ? 1 : 0;
+  const int periodicY = (allPeriodic || periodicDirs.find('Y') != std::string::npos) ? 1 : 0;
+  const int periodicZ = (allPeriodic || periodicDirs.find('Z') != std::string::npos) ? 1 : 0;
 
   //grid physical sizes
   dfloat DIMX, DIMY, DIMZ;
@@ -94,9 +111,9 @@ void mesh_t::SetupBoxHex3D(){
   dfloat Z0 = -DIMZ/2.0 + offset_z*dz;
 
   //global number of nodes in each dimension
-  hlong NnX = periodicFlag ? NX : NX+1; //lose a node when periodic (repeated node)
-  hlong NnY = periodicFlag ? NY : NY+1; //lose a node when periodic (repeated node)
-  hlong NnZ = periodicFlag ? NZ : NZ+1; //lose a node when periodic (repeated node)
+  hlong NnX = periodicX ? NX : NX+1; //lose a node when periodic (repeated node)
+  hlong NnY = periodicY ? NY : NY+1; //lose a node when periodic (repeated node)
+  hlong NnZ = periodicZ ? NZ : NZ+1; //lose a node when periodic (repeated node)
 
   // build an nx x ny x nz box grid
   Nnodes = NnX*NnY*NnZ; //global node count
@@ -156,73 +173,44 @@ void mesh_t::SetupBoxHex3D(){
     }
   }
 
-  if (boundaryFlag != -1) { //-1 reserved for periodic case
-    NboundaryFaces = 2*NX*NY + 2*NX*NZ + 2*NY*NZ;
+  if (!allPeriodic) { //-1 reserved for periodic case
+    NboundaryFaces = (periodicZ ? 0 : 2*NX*NY) + (periodicY ? 0 : 2*NX*NZ) + (periodicX ? 0 : 2*NY*NZ);
     boundaryInfo.malloc(NboundaryFaces*(NfaceVertices+1));
 
     hlong bcnt = 0;
+    // global vertex id, wrapped in the periodic directions
+    auto vid = [&](hlong i, hlong j, hlong k) { return (i%NnX) + (j%NnY)*NnX + (k%NnZ)*NnX*NnY; };
+    auto addFace = [&](hlong v0, hlong v1, hlong v2, hlong v3) {
+      boundaryInfo[bcnt*5+0] = boundaryFlag;
+      boundaryInfo[bcnt*5+1] = v0;
+      boundaryInfo[bcnt*5+2] = v1;
+      boundaryInfo[bcnt*5+3] = v2;
+      boundaryInfo[bcnt*5+4] = v3;
+      bcnt++;
+    };
 
-    //top and bottom
+    //bottom and top (z = const)
+    if (!periodicZ)
     for(hlong j=0;j<NY;++j){
       for(hlong i=0;i<NX;++i){
-        hlong vid1 = i + j*NnX +  0*NnX*NnY;
-        hlong vid2 = i + j*NnX + NZ*NnX*NnY;
-
-        boundaryInfo[bcnt*5+0] = boundaryFlag;
-        boundaryInfo[bcnt*5+1] = vid1 + 0;
-        boundaryInfo[bcnt*5+2] = vid1 + 1;
-        boundaryInfo[bcnt*5+3] = vid1 + 1 + NnX;
-        boundaryInfo[bcnt*5+4] = vid1 + 0 + NnX;
-        bcnt++;
-
-        boundaryInfo[bcnt*5+0] = boundaryFlag;
-        boundaryInfo[bcnt*5+1] = vid2 + 0;
-        boundaryInfo[bcnt*5+2] = vid2 + 1;
-        boundaryInfo[bcnt*5+3] = vid2 + 1 + NnX;
-        boundaryInfo[bcnt*5+4] = vid2 + 0 + NnX;
-        bcnt++;
+        addFace(vid(i,j,0),  vid(i+1,j,0),  vid(i+1,j+1,0),  vid(i,j+1,0));
+        addFace(vid(i,j,NZ), vid(i+1,j,NZ), vid(i+1,j+1,NZ), vid(i,j+1,NZ));
       }
     }
-    //front and back
+    //front and back (y = const)
+    if (!periodicY)
     for(hlong k=0;k<NZ;++k){
       for(hlong i=0;i<NX;++i){
-        hlong vid1 = i +  0*NnX + k*NnX*NnY;
-        hlong vid2 = i + NY*NnX + k*NnX*NnY;
-
-        boundaryInfo[bcnt*5+0] = boundaryFlag;
-        boundaryInfo[bcnt*5+1] = vid1 + 0;
-        boundaryInfo[bcnt*5+2] = vid1 + 1;
-        boundaryInfo[bcnt*5+3] = vid1 + 1 + NnX*NnY;
-        boundaryInfo[bcnt*5+4] = vid1 + 0 + NnX*NnY;
-        bcnt++;
-
-        boundaryInfo[bcnt*5+0] = boundaryFlag;
-        boundaryInfo[bcnt*5+1] = vid2 + 0;
-        boundaryInfo[bcnt*5+2] = vid2 + 1;
-        boundaryInfo[bcnt*5+3] = vid2 + 1 + NnX*NnY;
-        boundaryInfo[bcnt*5+4] = vid2 + 0 + NnX*NnY;
-        bcnt++;
+        addFace(vid(i,0,k),  vid(i+1,0,k),  vid(i+1,0,k+1),  vid(i,0,k+1));
+        addFace(vid(i,NY,k), vid(i+1,NY,k), vid(i+1,NY,k+1), vid(i,NY,k+1));
       }
     }
-    //left and right
+    //left and right (x = const)
+    if (!periodicX)
     for(hlong k=0;k<NZ;++k){
       for(hlong j=0;j<NY;++j){
-        hlong vid1 =  0 + j*NnX + k*NnX*NnY;
-        hlong vid2 = NX + j*NnX + k*NnX*NnY;
-
-        boundaryInfo[bcnt*5+0] = boundaryFlag;
-        boundaryInfo[bcnt*5+1] = vid1 + 0*NnX;
-        boundaryInfo[bcnt*5+2] = vid1 + 1*NnX;
-        boundaryInfo[bcnt*5+3] = vid1 + 1*NnX + NnX*NnY;
-        boundaryInfo[bcnt*5+4] = vid1 + 0*NnX + NnX*NnY;
-        bcnt++;
-
-        boundaryInfo[bcnt*5+0] = boundaryFlag;
-        boundaryInfo[bcnt*5+1] = vid2 + 0*NnX;
-        boundaryInfo[bcnt*5+2] = vid2 + 1*NnX;
-        boundaryInfo[bcnt*5+3] = vid2 + 1*NnX + NnX*NnY;
-        boundaryInfo[bcnt*5+4] = vid2 + 0*NnX + NnX*NnY;
-        bcnt++;
+        addFace(vid(0,j,k),  vid(0,j+1,k),  vid(0,j+1,k+1),  vid(0,j,k+1));
+        addFace(vid(NX,j,k), vid(NX,j+1,k), vid(NX,j+1,k+1), vid(NX,j,k+1));
       }
     }
 

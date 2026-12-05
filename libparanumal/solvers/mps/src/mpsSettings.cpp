@@ -173,6 +173,27 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("GRAVITY X", "0.0", "Body force per unit mass, x");
   newSetting("GRAVITY Y", "0.0", "Body force per unit mass, y");
   newSetting("GRAVITY Z", "0.0", "Body force per unit mass, z (3D)");
+  newSetting("CHECKPOINT INTERVAL", "0",
+             "Time between checkpoints (0: none); a checkpoint is also written at the end of the run");
+  newSetting("CHECKPOINT FILE", "NONE",
+             "Base name of the checkpoint files <name>_<rank>.chk (NONE: <OUTPUT FILE NAME>_chk)");
+  newSetting("CHECKPOINT WALLTIME", "0",
+             "Wall time in hours after which a checkpoint is written and the run stops (0: off), for jobs with a time limit");
+  newSetting("RESTART FILE", "NONE",
+             "Base name of the checkpoint to restart from (same mesh and number of ranks); NONE: start from the initial condition");
+  newSetting("RESTART LEVEL SET", "FILE",
+             "FILE: level set from the checkpoint; INITIAL: level set from the initial condition (e.g. bubbles added to a single-phase flow)");
+  newSetting("PROBE FILE", "NONE",
+             "Probe definitions, one per line: 'P name x y [z]' (pressure at a point) or 'H name x y z0 z1 n' (3D; 2D: 'H name x y0 y1 n', water height = length of the vertical line inside phi < 0, n samples); output <OUTPUT FILE NAME>_probes.txt");
+  newSetting("PROBE INTERVAL", "0.01", "Time between probe outputs");
+  newSetting("PROFILE AXIS", "NONE",
+             "X, Y or Z: averages over the other two directions in bins along this axis, at every output (gas fraction, mean and liquid velocities, liquid second moments), written to <OUTPUT FILE NAME>_profiles.txt; NONE: off");
+  newSetting("PROFILE BINS", "64", "Number of bins of the profiles");
+  newSetting("DRIVING FORCE X", "0.0", "Uniform force per unit volume, x (e.g. minus an imposed mean pressure gradient); enters as f/rho");
+  newSetting("DRIVING FORCE Y", "0.0", "Uniform force per unit volume, y");
+  newSetting("DRIVING FORCE Z", "0.0", "Uniform force per unit volume, z (3D)");
+  newSetting("GRAVITY MEAN DENSITY", "FALSE",
+             "Fully periodic domains: body force g (1 - rhoMean/rho), rhoMean the volume mean density, so that the weight of the mixture, which a periodic pressure cannot carry, is removed and only buoyancy acts (TRUE or FALSE)");
 
   newSetting("PROPERTY THICKNESS",
              "3.0",
@@ -217,6 +238,14 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("CONTACT LINE SLIP WIDTH",
              "0",
              "Local free slip at contact lines on no-slip walls (flag 1): wall faces with min |phi| below this width, in multiples of the property half-width eps, are treated as slip walls for the step (IPDG velocity only; 0: off)");
+
+  newSetting("LEVEL SET WALL SLIP",
+             "FALSE",
+             "Level set transport velocity on wall face nodes = tangential velocity of the first interior node (numerical slip of the contact point over one node spacing; the flow keeps its wall condition). TRUE, OUTER (all nodes between the wall and the fastest node of each normal grid line of the wall element take its tangential velocity) or FALSE; quads and hexes");
+
+  newSetting("LEVEL SET WALL CONDITION",
+             "FALSE",
+             "After every level set substep, reset phi on wall face nodes near contact points from the first interior node with the contact angle condition phi_w = phi_1 - d cos(theta) (CONTACT ANGLE; 90 degrees: phi_w = phi_1). TRUE or FALSE, quads only");
 
   newSetting("WALL BOUNDARY FLAGS",
              "1456",
@@ -349,6 +378,15 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("OUTPUT FILE STRIDE",
              "1",
              "Write the field files at every k-th output only (the log is printed at every output)");
+
+  newSetting("TIMING STEPS",
+             "0",
+             "Performance run (two-phase flow): take TIMING WARMUP STEPS + TIMING STEPS flow steps (FINAL TIME and the "
+             "outputs in between are skipped) and print the wall time of the last TIMING STEPS (0: off)");
+
+  newSetting("TIMING WARMUP STEPS",
+             "10",
+             "Untimed flow steps before the timed ones in a performance run");
 }
 
 void mpsSettings_t::report() {
@@ -395,6 +433,19 @@ void mpsSettings_t::report() {
       reportSetting("GRAVITY X");
       reportSetting("GRAVITY Y");
       reportSetting("GRAVITY Z");
+      reportSetting("GRAVITY MEAN DENSITY");
+      reportSetting("DRIVING FORCE X");
+      reportSetting("DRIVING FORCE Y");
+      reportSetting("DRIVING FORCE Z");
+      reportSetting("CHECKPOINT INTERVAL");
+      reportSetting("CHECKPOINT FILE");
+      reportSetting("CHECKPOINT WALLTIME");
+      reportSetting("RESTART FILE");
+      reportSetting("RESTART LEVEL SET");
+      reportSetting("PROBE FILE");
+      reportSetting("PROBE INTERVAL");
+      reportSetting("PROFILE AXIS");
+      reportSetting("PROFILE BINS");
       reportSetting("PROPERTY THICKNESS");
       reportSetting("DENSITY INTERPOLATION");
       reportSetting("CURVATURE WALL MIRROR");
@@ -408,6 +459,8 @@ void mpsSettings_t::report() {
       reportSetting("IMPLICIT VISCOUS TOLERANCE");
       reportSetting("IMPLICIT VISCOUS MAX ITERATIONS");
       reportSetting("CONTACT LINE SLIP WIDTH");
+      reportSetting("LEVEL SET WALL SLIP");
+      reportSetting("LEVEL SET WALL CONDITION");
       reportSetting("WALL BOUNDARY FLAGS");
       reportSetting("SYMMETRY BOUNDARY FLAGS");
       reportSetting("WALL REINITIALIZATION");
@@ -432,6 +485,8 @@ void mpsSettings_t::report() {
     reportSetting("OUTPUT INTERVAL");
     reportSetting("OUTPUT TO FILE");
     reportSetting("OUTPUT FILE STRIDE");
+    reportSetting("TIMING STEPS");
+    reportSetting("TIMING WARMUP STEPS");
     reportSetting("OUTPUT INTERFACE");
     reportSetting("OUTPUT FILE NAME");
   }

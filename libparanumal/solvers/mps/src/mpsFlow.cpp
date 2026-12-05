@@ -29,6 +29,7 @@ SOFTWARE.
 #include <unordered_map>
 #include <vector>
 #include <iomanip>
+#include <chrono>
 
 // EXT/BDF coefficients (as in libs/timeStepper extbdf3), row = order-1
 static const dfloat extA[3][3] = {{1., 0., 0.}, {2., -1., 0.}, {3., -3., 1.}};
@@ -151,6 +152,10 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   settings.getSetting("GRAVITY X", gravX);
   settings.getSetting("GRAVITY Y", gravY);
   settings.getSetting("GRAVITY Z", gravZ);
+  gravityMeanDensity = settings.compareSetting("GRAVITY MEAN DENSITY","TRUE") ? 1 : 0;
+  settings.getSetting("DRIVING FORCE X", driveX);
+  settings.getSetting("DRIVING FORCE Y", driveY);
+  settings.getSetting("DRIVING FORCE Z", driveZ);
   settings.getSetting("FLOW ORDER", flowOrder);
   settings.getSetting("PRESSURE EXTRAPOLATION ORDER", pressureOrder);
   settings.getSetting("TIME STEP", flowDt);
@@ -402,6 +407,16 @@ void mps_t::UpdateProperties(const dfloat T){
   const dlong N = mesh.Nelements*mesh.Np;
   propertiesKernel(N, densityScaling, harmonicDensity, propertyEps, rhoIn, rhoOut, muIn, muOut, o_phi, o_rho, o_mu, o_Hf, o_Gf);
 
+  // mean density for GRAVITY MEAN DENSITY: (int rho) / |Omega| with the mass matrix weights
+  if (gravityMeanDensity) {
+    if (domainVolume <= 0.0) {
+      deviceMemory<dfloat> o_one = platform.reserve<dfloat>(N);
+      platform.linAlg().set(N, (dfloat)1.0, o_one);
+      domainVolume = platform.linAlg().innerProd(N, o_one, mesh.o_wJ, mesh.comm);
+    }
+    rhoMean = platform.linAlg().innerProd(N, o_rho, mesh.o_wJ, mesh.comm)/domainVolume;
+  }
+
   if (pressureVariable) inverseKernel(N, o_rho, o_irho);
 
   // viscosity gradient for the (grad u)^T grad mu term
@@ -528,7 +543,8 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
     flowRhsKernel(mesh.Nelements, _dt, b[1], b[2], b[3], ea0, ea1, ea2,
                   B0, B1, B2, N0, N1, N2,
-                  o_Visc, o_GP, o_Fst, o_rho, sRho0, gravX, gravY, gravZ, o_flowRhs);
+                  o_Visc, o_GP, o_Fst, o_rho, sRho0, gravX, gravY, gravZ, rhoMean,
+                  driveX, driveY, driveZ, o_flowRhs);
 
     // velocity Helmholtz with the constant nu0 of the ins solver
     if (pass==0) o_Ustar.copyFrom(o_Utilde);
@@ -620,11 +636,24 @@ void mps_t::RunFlow(){
   for (int i=0;i<3;++i) (o_Uhist + i*NU).copyFrom(flow.o_u, NU);
   o_pPrev.copyFrom(flow.o_p);
 
+  // restart (RESTART FILE): flow state from the checkpoint; the level set from it too, or from the initial condition
+  // above (RESTART LEVEL SET INITIAL, e.g. bubbles added to a single-phase flow)
+  int restartStep = 0;
+  const bool restarted = ReadCheckpoint(startTime, restartStep);
+  if (restarted && !settings.compareSetting("RESTART LEVEL SET", "INITIAL")) {
+    BandBuild(true);
+    MarkElements(o_phi);
+  }
+
   UpdateProperties(startTime);
 
   // time step: given, or advective CFL and the capillary limit (Brackbill et al.)
   dfloat cfl = 1.0;
   settings.getSetting("CFL NUMBER", cfl);
+  // a restart keeps the step of the run it continues (the BDF/EXT histories assume it), unless TIME STEP is given; a
+  // different step restarts the scheme at first order
+  if (restarted && flowDt <= 0.0) flowDt = restartDt;
+  if (restarted && std::fabs(flowDt - restartDt) > 1e-12*restartDt) flowStep = 0;
   if (flowDt <= 0.0) {
     // ins wave speed estimate already carries the 1/h scaling
     dfloat vmax = std::max(flow.MaxWaveSpeed(flow.o_u, startTime), (dfloat)(1.0/hmin));
@@ -646,12 +675,56 @@ void mps_t::RunFlow(){
   settings.getSetting("OUTPUT INTERVAL", outputInterval);
 
   dfloat time = startTime;
-  int tstep = 0;
+  int tstep = restarted ? restartStep : 0;
+  // a restarted run continues the numbering of the output files (frame k at t = k * interval * stride), so that the
+  // frames of the run it continues are not overwritten
+  if (restarted) {
+    int stride = 1;
+    settings.getSetting("OUTPUT FILE STRIDE", stride);
+    NreportCalls = (int)std::lround(time/outputInterval);
+    outputFrame = (NreportCalls + std::max(1, stride) - 1)/std::max(1, stride);
+  }
+
+  // checkpoints every CHECKPOINT INTERVAL (and at the end); CHECKPOINT WALLTIME [h]: write one and stop when the wall
+  // time of this run exceeds it (jobs with a time limit)
+  dfloat checkpointInterval = 0.0, checkpointWalltime = 0.0;
+  settings.getSetting("CHECKPOINT INTERVAL", checkpointInterval);
+  settings.getSetting("CHECKPOINT WALLTIME", checkpointWalltime);
+  dfloat checkpointTime = time + checkpointInterval;
+  const double wall0 = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  bool wallStop = false;
+  int lastCheckpointStep = -1;
   Report(time, tstep);
   dfloat outputTime = time + outputInterval;
   const dfloat tol = 1e-10*flowDt;
 
-  while (time < finalTime - tol) {
+  // probes (PROBE FILE): located once, written every PROBE INTERVAL
+  ProbeSetup();
+  ProbeOutput(time);
+  if (!restarted) ProfileOutput(time);
+  dfloat probeTime = time + probeInterval;
+
+  // performance run: TIMING WARMUP STEPS untimed steps, then TIMING STEPS timed ones, no output in between. The wall
+  // clock is read after a device synchronization and a barrier, around the level set part (advection, reinitialization,
+  // mass correction, band update, properties) and the flow step; setup, kernel compilation and output are excluded.
+  int timingSteps = 0, timingWarmup = 10;
+  settings.getSetting("TIMING STEPS", timingSteps);
+  settings.getSetting("TIMING WARMUP STEPS", timingWarmup);
+  const bool timing = (timingSteps > 0);
+  auto syncClock = [&]() {
+    platform.device.finish();
+    comm.Barrier();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  double tLevelSet = 0.0, tFlow = 0.0, sumBand = 0.0, sumP = 0.0, sumU = 0.0, sumV = 0.0, sumW = 0.0, sumLS = 0.0;
+  int NreinitsT0 = 0, Ntimed = 0;
+  double tA = 0.0, tB = 0.0;
+
+  while (timing ? (tstep < timingWarmup + timingSteps) : (time < finalTime - tol)) {
+
+    const bool timed = timing && (tstep >= timingWarmup);
+    if (timed && Ntimed == 0) NreinitsT0 = Nreinits;
+    if (timed) tA = syncClock();
 
     // level set first, then properties at t^{n+1}, then the flow (Saini et al., Alg. 1)
     if (levelSetMotion == 2) {
@@ -675,9 +748,22 @@ void mps_t::RunFlow(){
       LIBP_ABORT("mps: use LEVEL SET MOTION STATIC or FLOW with TWO PHASE FLOW", true);
     }
 
+    if (timed) tB = syncClock();
+
     FlowStep(time, flowDt);
     time += flowDt;
     tstep++;
+
+    if (timed) {
+      const double tC = syncClock();
+      tLevelSet += tB - tA;
+      tFlow += tC - tB;
+      hlong nb = NbandElements;
+      comm.Allreduce(nb, Comm::Sum);
+      sumBand += (double)nb;
+      sumP += NiterP; sumU += NiterU; sumV += NiterV; sumW += NiterW; sumLS += NlsSubsteps;
+      Ntimed++;
+    }
 
     // flag slow pressure solves; stop (with a final snapshot) once the solver hits its limit
     if (NiterP >= 1000 && mesh.rank==0)
@@ -688,9 +774,56 @@ void mps_t::RunFlow(){
       LIBP_FORCE_ABORT("mps: pressure solver did not converge in 5000 iterations");
     }
 
-    if (time >= outputTime - tol) {
+    if (!timing && !probes.empty() && time >= probeTime - tol) {
+      ProbeOutput(time);                                   // once per step, also when PROBE INTERVAL < dt
+      while (probeTime <= time + tol) probeTime += probeInterval;
+    }
+
+    if (!timing && time >= outputTime - tol) {
       Report(time, tstep);
+      ProfileOutput(time);
       outputTime += outputInterval;
+    }
+
+    if (!timing && checkpointInterval > 0.0 && time >= checkpointTime - tol) {
+      WriteCheckpoint(time, tstep);
+      lastCheckpointStep = tstep;
+      while (checkpointTime <= time + tol) checkpointTime += checkpointInterval;
+    }
+    if (!timing && checkpointWalltime > 0.0) {
+      int stop = (std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() - wall0
+                  > 3600.0*checkpointWalltime) ? 1 : 0;
+      comm.Allreduce(stop, Comm::Max);        // the same decision on every rank
+      if (stop) {
+        if (mesh.rank==0) printf("%10.5f (%6d): CHECKPOINT WALLTIME reached, stopping\n", time, tstep);
+        WriteCheckpoint(time, tstep);
+        wallStop = true;
+        break;
+      }
+    }
+  }
+
+  // final checkpoint (also lets a later run continue past FINAL TIME)
+  if (!timing && !wallStop && checkpointInterval > 0.0 && lastCheckpointStep != tstep) WriteCheckpoint(time, tstep);
+
+  if (timing) {
+    Report(time, tstep);
+    hlong Kg = mesh.Nelements, Kmax = mesh.Nelements, Kmin = mesh.Nelements;
+    comm.Allreduce(Kg, Comm::Sum);
+    comm.Allreduce(Kmax, Comm::Max);
+    comm.Allreduce(Kmin, Comm::Min);
+    if (mesh.rank==0 && Ntimed > 0) {
+      const double n = Ntimed;
+      printf("timing: %d ranks, %lld elements (%lld..%lld per rank), N %d, %lld nodes, dt %g, %d steps after %d warm-up steps "
+             "(t = %g at the end)\n", mesh.size, (long long)Kg, (long long)Kmin, (long long)Kmax, mesh.N,
+             (long long)(Kg*mesh.Np), flowDt, Ntimed, timingWarmup, time);
+      printf("timing: total %.6e s, per step %.6e s (level set %.6e s, flow %.6e s), mean band elements %.1f, "
+             "mean iterations P %.2f U %.2f V %.2f W %.2f, level set substeps %.2f, reinitializations %d\n",
+             tLevelSet + tFlow, (tLevelSet + tFlow)/n, tLevelSet/n, tFlow/n, sumBand/n, sumP/n, sumU/n, sumV/n, sumW/n,
+             sumLS/n, Nreinits - NreinitsT0);
+      printf("TIMING ranks %d elements %lld N %d steps %d per_step %.6e levelset %.6e flow %.6e band %.1f itP %.2f "
+             "itU %.2f itV %.2f itW %.2f\n", mesh.size, (long long)Kg, mesh.N, Ntimed, (tLevelSet + tFlow)/n,
+             tLevelSet/n, tFlow/n, sumBand/n, sumP/n, sumU/n, sumV/n, sumW/n);
     }
   }
 }
@@ -719,6 +852,8 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
 
   for (int s=0;s<NlsSubsteps;++s) {
     Step(t0 + s*h, h);
+    if (levelSetWallCondition && NbandElements)
+      levelSetWallContactKernel(NbandElements, o_bandElements, mesh.o_EToB, mesh.o_x, mesh.o_y, cosContactAngle, o_phi);
     BandCheck();
   }
 

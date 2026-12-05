@@ -83,10 +83,12 @@ static void ExtendPolynomial(const mesh_t& mesh, const memory<dfloat>& invV,
 
 // 3D version of ExtendPolynomial for affine (parallelepiped) hexes with the standard vertex order
 // (v1-v0, v3-v0 and v4-v0 along r, s and t); node n = k Nq^2 + j Nq + i.
+static inline dfloat PerWrap(const dfloat d, const dfloat L) { return (L > 0.0) ? d - L*std::round(d/L) : d; }
+
 static void ExtendPolynomialHex(const mesh_t& mesh, const memory<dfloat>& invV,
                              const memory<dfloat>& EX, const memory<dfloat>& EY, const memory<dfloat>& EZ,
                                 memory<dfloat>& phi, const dlong src, const dlong e,
-                                const int p, const dfloat lo, const dfloat clip){
+                                const int p, const dfloat lo, const dfloat clip, const dfloat* perL){
 
   const int Nq = mesh.Nq, Np = mesh.Np, Nv = mesh.Nverts;
 
@@ -141,7 +143,9 @@ static void ExtendPolynomialHex(const mesh_t& mesh, const memory<dfloat>& invV,
 
   memory<dfloat> Pr(Nq), Ps(Nq), Pt(Nq);
   for (int n=0;n<Np;++n) {
-    const dfloat dx = mesh.x[e*Np+n]-x0, dy = mesh.y[e*Np+n]-y0, dz = mesh.z[e*Np+n]-z0;
+    // (unwrapped across periodic faces: src is a face neighbour of e)
+    const dfloat dx = PerWrap(mesh.x[e*Np+n]-x0, perL[0]), dy = PerWrap(mesh.y[e*Np+n]-y0, perL[1]),
+                 dz = PerWrap(mesh.z[e*Np+n]-z0, perL[2]);
     const dfloat r = B[0][0]*dx + B[0][1]*dy + B[0][2]*dz - 1.0;
     const dfloat s = B[1][0]*dx + B[1][1]*dy + B[1][2]*dz - 1.0;
     const dfloat t = B[2][0]*dx + B[2][1]*dy + B[2][2]*dz - 1.0;
@@ -239,7 +243,7 @@ void mps_t::BandBuild(const bool initial){
         if (src >= 0) {
           if (mesh.dim==3)
             ExtendPolynomialHex(mesh, invV1D, EXh, EYh, EZh, phi, src, e, extensionDegree,
-                                std::min((k-1)*hmin, bandClip), bandClip);
+                                std::min((k-1)*hmin, bandClip), bandClip, perL);
           else
             ExtendPolynomial(mesh, invV1D, EXh, EYh, EZh, phi, src, e, extensionDegree,
                              std::min((k-1)*hmin, bandClip), bandClip);

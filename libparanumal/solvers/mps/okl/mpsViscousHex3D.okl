@@ -442,6 +442,8 @@ dfloat mpsMirrorScaleHex(const dlong e, const dfloat *x, const dfloat *y, const 
   return gscale;
 }
 
+#define mpsPerWrap(d, Lp) (((Lp) > 0.0) ? (d) - (Lp)*round((d)/(Lp)) : (d))
+
 @kernel void mpsCurvatureLSQHex3D(const dlong Nlist,
                                   @restrict const  dlong  *  list,
                                   const dlong Nelements,
@@ -525,7 +527,9 @@ dfloat mpsMirrorScaleHex(const dlong e, const dfloat *x, const dfloat *y, const 
           dfloat bb[p_Nfit3];
           dfloat pv;
           if (f<p_Nfaces) {
-            mpsFitBasis3((x[ee*p_Np+n]-s_c[0])/L, (y[ee*p_Np+n]-s_c[1])/L, (z[ee*p_Np+n]-s_c[2])/L, bb);
+            // neighbour coordinates unwrapped across periodic BOX faces (p_perL*: period, 0 if not periodic)
+            mpsFitBasis3(mpsPerWrap(x[ee*p_Np+n]-s_c[0], p_perLX)/L, mpsPerWrap(y[ee*p_Np+n]-s_c[1], p_perLY)/L,
+                         mpsPerWrap(z[ee*p_Np+n]-s_c[2], p_perLZ)/L, bb);
             pv = phi[ee*p_Np+n];
           } else {
             // mirror image at the wall face: phi(Rx) = phi(x) + 2 dn g cos(theta), dn = (x - x_f).n_w <= 0

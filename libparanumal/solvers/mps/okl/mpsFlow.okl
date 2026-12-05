@@ -106,7 +106,11 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
 // eq. 17 plus the density terms):
 //  rhs = sum_i b_i U^{n+1-i}/dt + sum_i a_i F(U^{n+1-i}) + V(u~) + g + Fst/rho
 //        - (1/rho - sRho0) grad p~   (sRho0 = 1/rho0 for the Dodd-Ferrante split, 0 incremental)
-// where F = -div(u u) is the ins advection operator and V the explicit viscous remainder.
+// where F = -div(u u) is the ins advection operator and V the explicit viscous remainder. With rhoMean > 0 (GRAVITY
+// MEAN DENSITY, fully periodic domains) the gravity term is g (1 - rhoMean/rho): the weight of the mean density, which a
+// periodic pressure cannot balance, is removed, so that the mixture does not accelerate and only buoyancy remains.
+// (fx,fy,fz) (DRIVING FORCE) is a uniform force per unit volume, e.g. the imposed mean pressure gradient that drives a
+// periodic channel, and enters as f/rho.
 @kernel void mpsFlowRhs(const dlong Nelements,
                         const dfloat dt,
                         const dfloat b1, const dfloat b2, const dfloat b3,
@@ -121,6 +125,10 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
                         const dfloat gx,
                         const dfloat gy,
                         const dfloat gz,
+                        const dfloat rhoMean,
+                        const dfloat fx,
+                        const dfloat fy,
+                        const dfloat fz,
                         @restrict dfloat * rhs){
   for(dlong e=0;e<Nelements;++e;@outer(0)){
     for(int n=0;n<p_Np;++n;@inner(0)){
@@ -135,7 +143,8 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
         if (a2 != 0.0) r += a2*N1[id];
         if (a3 != 0.0) r += a3*N2[id];
         r += V[id] + Fst[id]*irho - (irho - sRho0)*GP[id];
-        r += (fld==0) ? gx : ((fld==1) ? gy : gz);
+        r += ((fld==0) ? gx : ((fld==1) ? gy : gz))*(1.0 - rhoMean*irho);
+        r += ((fld==0) ? fx : ((fld==1) ? fy : fz))*irho;      // DRIVING FORCE: uniform force per unit volume
         rhs[id] = r;
       }
     }

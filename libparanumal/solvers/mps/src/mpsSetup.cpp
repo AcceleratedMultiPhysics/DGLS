@@ -261,6 +261,23 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   }
   NcontactPts = (mesh.dim==3) ? 2*mesh.Nq : 1;
   if (mesh.rank==0) printf("mps: wall treatments on boundary flags [%s], symmetry planes [%s]\n", settings.getSetting("WALL BOUNDARY FLAGS").c_str(), settings.getSetting("SYMMETRY BOUNDARY FLAGS").c_str());
+  // periodic BOX directions: the curvature fit and the band extension use the coordinates of face neighbours, which
+  // jump by the box length across a periodic face; they are unwrapped by the period
+  if (mesh.settings.compareSetting("MESH FILE", "BOX")) {
+    const bool allPer = mesh.settings.compareSetting("BOX BOUNDARY FLAG", "-1");
+    const std::string pd = mesh.settings.getSetting("BOX PERIODIC");
+    const char* dimKey[3] = {"BOX DIMX", "BOX DIMY", "BOX DIMZ"};
+    const char dirCh[3] = {'X', 'Y', 'Z'};
+    for (int d=0;d<mesh.dim;++d)
+      if (allPer || pd.find(dirCh[d]) != std::string::npos) mesh.settings.getSetting(dimKey[d], perL[d]);
+    LIBP_ABORT("mps: periodic BOX directions are supported on Hex3D only",
+               mesh.dim==2 && (perL[0] > 0.0 || perL[1] > 0.0));
+    if (mesh.rank==0 && (perL[0] > 0.0 || perL[1] > 0.0 || perL[2] > 0.0))
+      printf("mps: periodic box, periods %g %g %g (0: not periodic)\n", perL[0], perL[1], perL[2]);
+  }
+  kernelInfo["defines/" "p_perLX"]= (double)perL[0];
+  kernelInfo["defines/" "p_perLY"]= (double)perL[1];
+  kernelInfo["defines/" "p_perLZ"]= (double)perL[2];
   kernelInfo["defines/" "p_wallMask"]= wallMask;
   kernelInfo["defines/" "p_symMask"]= symMask;
   kernelInfo["defines/" "p_NcontactPts"]= NcontactPts;
@@ -324,6 +341,20 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   fileName   = oklFilePrefix + "mpsBand" + oklFileSuffix;
   bandCutKernel   = platform.buildKernel(fileName, "mpsBandCut", kernelInfo);
   bandTaperKernel = platform.buildKernel(fileName, "mpsBandTaper", kernelInfo);
+
+  levelSetWallSlip = settings.compareSetting("LEVEL SET WALL SLIP","TRUE") ? 1 :
+                     (settings.compareSetting("LEVEL SET WALL SLIP","OUTER") ? 2 : 0);
+  levelSetWallCondition = settings.compareSetting("LEVEL SET WALL CONDITION","TRUE") ? 1 : 0;
+  if (levelSetWallCondition) {
+    LIBP_ABORT("mps: LEVEL SET WALL CONDITION is implemented for quads only", mesh.elementType!=Mesh::QUADRILATERALS);
+    levelSetWallContactKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetWallSlip" + oklFileSuffix,
+                                                     "mpsLevelSetWallContactQuad2D", kernelInfo);
+  }
+  if (levelSetWallSlip) {
+    levelSetWallSlipKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetWallSlip" + oklFileSuffix,
+                                                  (mesh.dim==3) ? "mpsLevelSetWallSlipHex3D" : "mpsLevelSetWallSlipQuad2D",
+                                                  kernelInfo);
+  }
 
   fileName   = oklFilePrefix + "mpsLevelSetDetector" + suffix + oklFileSuffix;
   kernelName = "mpsLevelSetDetector" + suffix;

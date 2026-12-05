@@ -1,0 +1,297 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// wall faces for the wall treatments: boundary flags listed in WALL BOUNDARY FLAGS (bit mask p_wallMask)
+#ifndef mpsIsWall
+#define mpsIsWall(bc) ((bc)>0 && (((p_wallMask)>>(bc))&1))
+#endif
+
+#if p_dim==2
+// LEVEL SET WALL SLIP (quads): the level set transport velocity on the nodes of wall faces is replaced by the tangential
+// part of the velocity at the first interior GLL node on the same grid line normal to the face (normal part zero).
+// The flow keeps its wall condition; only the kinematics of the contact point get a numerical slip over the first node
+// spacing, the O(h) slip that cell-centred/quadrature level set discretizations have implicitly. Corner nodes of two
+// wall faces get zero velocity. Applied to the band elements, on the level set velocity copy o_U only.
+// mode 2 (OUTER): on every grid line normal to a wall face, the node k* (1..Nq-1) with the largest tangential speed
+// (the edge of the numerical boundary layer, which fills the wall element on coarse meshes) gives its tangential
+// velocity to all nodes between the wall and k*, so that the level set does not see the boundary layer; the wall node
+// has zero normal velocity, the others keep theirs.
+@kernel void mpsLevelSetWallSlipQuad2D(const dlong Nlist,
+                                       @restrict const dlong  *list,
+                                       @restrict const int    *EToB,
+                                       @restrict const dfloat *sgeo,
+                                       const int mode,
+                                       @restrict dfloat *U){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_u[p_Nq][p_Nq];
+    @shared dfloat s_v[p_Nq][p_Nq];
+    @shared int s_wall[p_Nfaces];
+
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const dlong e = list[l];
+        const dlong id = e*p_Np*p_NVfields + j*p_Nq + i;
+        s_u[j][i] = U[id + 0*p_Np];
+        s_v[j][i] = U[id + 1*p_Np];
+        if (j==0 && i<p_Nfaces) s_wall[i] = mpsIsWall(EToB[e*p_Nfaces + i]) ? 1 : 0;
+      }
+    }
+
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const dlong e = list[l];
+        int nw = 0;
+        dfloat ub = 0.0, vb = 0.0;
+        if (mode == 2) {
+          // first wall face whose normal grid lines contain this node
+          for (int f=0;f<p_Nfaces && nw==0;++f) {
+            if (!s_wall[f]) continue;
+            // k: index along the normal line from the wall, m: line (face node) index
+            int k, m;
+            if (f==0)      { k = j;        m = i; }
+            else if (f==1) { k = p_Nq-1-i; m = j; }
+            else if (f==2) { k = p_Nq-1-j; m = i; }
+            else           { k = i;        m = j; }
+            const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + m;
+            const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+            const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+            int ks = 1; dfloat best = -1.0, utb = 0.0;
+            for (int kk=1;kk<p_Nq;++kk) {
+              int ii, jj;
+              if (f==0)      { ii = m;           jj = kk; }
+              else if (f==1) { ii = p_Nq-1-kk;   jj = m; }
+              else if (f==2) { ii = m;           jj = p_Nq-1-kk; }
+              else           { ii = kk;          jj = m; }
+              const dfloat ut = -ny*s_u[jj][ii] + nx*s_v[jj][ii];   // tangential component, t = (-ny, nx)
+              if (fabs(ut) > best) { best = fabs(ut); ks = kk; utb = ut; }
+            }
+            if (k < ks) {
+              const dfloat un = (k == 0) ? 0.0 : (nx*s_u[j][i] + ny*s_v[j][i]);
+              ub = -ny*utb + un*nx; vb = nx*utb + un*ny;
+              nw = 1;
+            }
+          }
+          // corner node of two wall faces: zero
+          int nf = 0;
+          if (s_wall[0] && j==0) ++nf;
+          if (s_wall[1] && i==p_Nq-1) ++nf;
+          if (s_wall[2] && j==p_Nq-1) ++nf;
+          if (s_wall[3] && i==0) ++nf;
+          if (nf > 1) { ub = 0.0; vb = 0.0; nw = 1; }
+        } else
+        for (int f=0;f<p_Nfaces;++f) {
+          if (!s_wall[f]) continue;
+          int fn = -1, ii = i, jj = j;
+          if (f==0 && j==0)      { fn = i; jj = 1; }
+          if (f==1 && i==p_Nq-1) { fn = j; ii = p_Nq-2; }
+          if (f==2 && j==p_Nq-1) { fn = i; jj = p_Nq-2; }
+          if (f==3 && i==0)      { fn = j; ii = 1; }
+          if (fn < 0) continue;
+          const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+          const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+          const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+          const dfloat uI = s_u[jj][ii], vI = s_v[jj][ii];
+          const dfloat un = uI*nx + vI*ny;
+          ub = uI - un*nx; vb = vI - un*ny;
+          ++nw;
+        }
+        if (nw > 0) {
+          if (mode != 2 && nw > 1) { ub = 0.0; vb = 0.0; }
+          const dlong id = e*p_Np*p_NVfields + j*p_Nq + i;
+          U[id + 0*p_Np] = ub;
+          U[id + 1*p_Np] = vb;
+        }
+      }
+    }
+  }
+}
+
+// LEVEL SET WALL CONDITION (quads): after every level set substep, the values on the nodes of wall faces are reset from
+// the first interior GLL node on the grid line normal to the face with the contact angle condition of a distance
+// function, d phi/dn = -cos(theta) (n the outward wall normal, theta measured in the phi < 0 fluid):
+//   phi_w = phi_1 - d cos(theta),  d = |x_1 - x_w|,
+// so that the contact point follows the interface one node spacing above the wall (theta = 90 degrees: phi_w = phi_1).
+// Applied only on the wall faces of elements cut by the zero level (contact points and the elements a surge nose runs
+// over; under a film in a cut wall element only the wall values change, by O(d), not the zero level). Corner nodes of two wall faces
+// take the diagonal interior node. In-place: interior nodes are read from shared memory before any write.
+@kernel void mpsLevelSetWallContactQuad2D(const dlong Nlist,
+                                          @restrict const dlong  *list,
+                                          @restrict const int    *EToB,
+                                          @restrict const dfloat *x,
+                                          @restrict const dfloat *y,
+                                          const dfloat cosTheta,
+                                          @restrict dfloat *phi){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_p[p_Nq][p_Nq];
+    @shared int s_act[p_Nfaces];
+
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const dlong e = list[l];
+        s_p[j][i] = phi[e*p_Np + j*p_Nq + i];
+      }
+    }
+
+    // active wall faces: wall faces of elements cut by the zero level
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        if (j==0 && i<p_Nfaces) {
+          const dlong e = list[l];
+          const int f = i;
+          int act = 0;
+          if (mpsIsWall(EToB[e*p_Nfaces + f])) {
+            int neg = 0, pos = 0;
+            for (int r=0;r<p_Nq;++r)
+              for (int m=0;m<p_Nq;++m) { if (s_p[r][m] < 0) neg = 1; else pos = 1; }
+            act = neg && pos;
+          }
+          s_act[f] = act;
+        }
+      }
+    }
+
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const dlong e = list[l];
+        int nw = 0, ii = i, jj = j;
+        if (s_act[0] && j==0)      { jj = 1;      ++nw; }
+        if (s_act[1] && i==p_Nq-1) { ii = p_Nq-2; ++nw; }
+        if (s_act[2] && j==p_Nq-1) { jj = p_Nq-2; ++nw; }
+        if (s_act[3] && i==0)      { ii = 1;      ++nw; }
+        if (nw > 0) {
+          const dlong n0 = e*p_Np + j*p_Nq + i, n1 = e*p_Np + jj*p_Nq + ii;
+          const dfloat dx = x[n1] - x[n0], dy = y[n1] - y[n0];
+          phi[n0] = s_p[jj][ii] - sqrt(dx*dx + dy*dy)*cosTheta;
+        }
+      }
+    }
+  }
+}
+#endif
+
+#if p_dim==3
+// LEVEL SET WALL SLIP on hexahedra (faces 0: t=-1, 1: s=-1, 2: r=+1, 3: s=+1, 4: r=-1, 5: t=+1). Every node takes the
+// first wall face (in this order) whose normal grid line passes through it; along that line the node k* (1..Nq-1) with
+// the largest tangential speed |u - (u.n) n| (mode 2, OUTER) or the first interior node (mode 1) gives its tangential
+// velocity to the nodes between the wall and k*; their normal velocity is kept, the wall node gets zero normal
+// velocity. Nodes on two or more wall faces (edges, corners) get zero velocity. The face normal is taken at the first
+// node of the face (straight-sided, planar faces).
+@kernel void mpsLevelSetWallSlipHex3D(const dlong Nlist,
+                                      @restrict const dlong  *list,
+                                      @restrict const int    *EToB,
+                                      @restrict const dfloat *sgeo,
+                                      const int mode,
+                                      @restrict dfloat *U){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    @shared dfloat s_u[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_v[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_w[p_Nq][p_Nq][p_Nq];
+    @shared int s_wall[p_Nfaces];
+    @shared dfloat s_n[p_Nfaces][3];
+
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const dlong e = list[l];
+        for (int k=0;k<p_Nq;++k) {
+          const dlong id = e*p_Np*p_NVfields + (k*p_Nq + j)*p_Nq + i;
+          s_u[k][j][i] = U[id + 0*p_Np];
+          s_v[k][j][i] = U[id + 1*p_Np];
+          s_w[k][j][i] = U[id + 2*p_Np];
+        }
+        if (j==0 && i<p_Nfaces) {
+          s_wall[i] = mpsIsWall(EToB[e*p_Nfaces + i]) ? 1 : 0;
+          const dlong sk = e*p_Nfp*p_Nfaces + i*p_Nfp;
+          s_n[i][0] = sgeo[sk*p_Nsgeo+p_NXID];
+          s_n[i][1] = sgeo[sk*p_Nsgeo+p_NYID];
+          s_n[i][2] = sgeo[sk*p_Nsgeo+p_NZID];
+        }
+      }
+    }
+
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const dlong e = list[l];
+        for (int k=0;k<p_Nq;++k) {
+          // number of wall faces through this node
+          int nf = 0;
+          if (s_wall[0] && k==0) ++nf;
+          if (s_wall[1] && j==0) ++nf;
+          if (s_wall[2] && i==p_Nq-1) ++nf;
+          if (s_wall[3] && j==p_Nq-1) ++nf;
+          if (s_wall[4] && i==0) ++nf;
+          if (s_wall[5] && k==p_Nq-1) ++nf;
+          int done = 0;
+          dfloat ub = 0.0, vb = 0.0, wb = 0.0;
+          if (nf > 1) {
+            done = 1;
+          } else {
+            for (int f=0;f<p_Nfaces && !done;++f) {
+              if (!s_wall[f]) continue;
+              // position of this node along the normal line of face f (0 at the wall)
+              int pos;
+              if (f==0) pos = k; else if (f==1) pos = j; else if (f==2) pos = p_Nq-1-i;
+              else if (f==3) pos = p_Nq-1-j; else if (f==4) pos = i; else pos = p_Nq-1-k;
+              const dfloat nx = s_n[f][0], ny = s_n[f][1], nz = s_n[f][2];
+              int ks = 1; dfloat best = -1.0, tx = 0.0, ty = 0.0, tz = 0.0;
+              for (int kk=1;kk<p_Nq;++kk) {
+                if (mode != 2 && kk > 1) break;
+                int ii = i, jj = j, kq = k;
+                if (f==0) kq = kk; else if (f==1) jj = kk; else if (f==2) ii = p_Nq-1-kk;
+                else if (f==3) jj = p_Nq-1-kk; else if (f==4) ii = kk; else kq = p_Nq-1-kk;
+                const dfloat uu = s_u[kq][jj][ii], vv = s_v[kq][jj][ii], ww = s_w[kq][jj][ii];
+                const dfloat un = uu*nx + vv*ny + ww*nz;
+                const dfloat ax = uu - un*nx, ay = vv - un*ny, az = ww - un*nz;
+                const dfloat sp = ax*ax + ay*ay + az*az;
+                if (sp > best) { best = sp; ks = kk; tx = ax; ty = ay; tz = az; }
+              }
+              if (pos < ks) {
+                const dfloat uu = s_u[k][j][i], vv = s_v[k][j][i], ww = s_w[k][j][i];
+                const dfloat un = (pos == 0) ? 0.0 : (uu*nx + vv*ny + ww*nz);
+                ub = tx + un*nx; vb = ty + un*ny; wb = tz + un*nz;
+                done = 1;
+              } else {
+                done = 2;   // the first wall face whose line passes here decides: interior of the line, unchanged
+              }
+            }
+          }
+          if (done == 1) {
+            const dlong id = e*p_Np*p_NVfields + (k*p_Nq + j)*p_Nq + i;
+            U[id + 0*p_Np] = ub;
+            U[id + 1*p_Np] = vb;
+            U[id + 2*p_Np] = wb;
+          }
+        }
+      }
+    }
+  }
+}
+#endif

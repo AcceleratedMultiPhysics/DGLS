@@ -162,6 +162,8 @@ public:
   // and of the band activation)
   deviceMemory<dfloat> o_xh, o_yh, o_zh;
   memory<dfloat> EXh, EYh, EZh;
+  // periods of the periodic directions of a BOX mesh (0: not periodic); neighbour coordinates are unwrapped by them
+  dfloat perL[3] = {0.0, 0.0, 0.0};
   kernel_t levelSetInitialKernel;
 
   // two-phase flow: libParanumal ins operators and solvers (JCP 2019 splitting, eq. 17)
@@ -171,6 +173,9 @@ public:
   insSettings_t flowSettings;
   ins_t flow;
   dfloat rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY, gravZ;
+  int gravityMeanDensity = 0;                // GRAVITY MEAN DENSITY: body force g (1 - rhoMean/rho)
+  dfloat rhoMean = 0.0, domainVolume = 0.0;
+  dfloat driveX = 0.0, driveY = 0.0, driveZ = 0.0;   // DRIVING FORCE: uniform force per unit volume
   dfloat rho0, nu0;        // constant density and viscosity of the split operators
   dfloat propertyEps;      // property transition half width
   dfloat kappaMax;         // curvature limit
@@ -243,6 +248,7 @@ public:
   int curvatureLSQ;        // 1: least squares patch fit curvature
   dfloat curvatureNbrWeight;
   int NreportCalls=0;                 // OUTPUT FILE STRIDE counter
+  int outputFrame=0;                  // number of the next VTU frame
   int NiterU, NiterV, NiterW=0, NiterP;
   dfloat lsFlowT0, lsFlowDt;       // flow step the level set is advanced over
   int NlsSubsteps;
@@ -254,6 +260,10 @@ public:
   kernel_t levelSetUpdateKernel;
   kernel_t bandCutKernel;
   kernel_t bandTaperKernel;
+  kernel_t levelSetWallSlipKernel;
+  kernel_t levelSetWallContactKernel;
+  int levelSetWallCondition = 0;   // LEVEL SET WALL CONDITION: contact angle reset of the wall nodes after each substep
+  int levelSetWallSlip = 0;   // LEVEL SET WALL SLIP: slip of the level set transport velocity at wall nodes
   kernel_t levelSetDetectorKernel;
   kernel_t levelSetReconstructKernel;
   kernel_t levelSetSurfaceKernel;
@@ -293,6 +303,24 @@ public:
 
   // flow run loop
   void RunFlow();
+
+  // point and line probes (PROBE FILE): pressure at points, water height on vertical lines (src/mpsProbes.cpp)
+  struct probe_t { std::string name; char kind; int first, n; dfloat dz; };
+  std::vector<probe_t> probes;
+  memory<dlong> probeElem;
+  memory<dfloat> probeW, probeInside;
+  memory<int> probeFound;
+  dlong probeNpts = 0;
+  dfloat probeInterval = 0.01;
+  std::string probeFile;
+  void ProbeSetup();
+  // checkpoint / restart (src/mpsCheckpoint.cpp)
+  dfloat restartDt = 0.0;
+  void WriteCheckpoint(const dfloat time, const int tstep);
+  bool ReadCheckpoint(dfloat& time, int& tstep);
+  void ProbeOutput(const dfloat time);
+  void ProfileOutput(const dfloat time);
+  bool profileStarted = false;
 
   void Run();
 

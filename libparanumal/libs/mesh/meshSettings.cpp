@@ -82,6 +82,15 @@ meshSettings_t::meshSettings_t(comm_t _comm):
              "1",
              "Type of boundary conditions for BOX domain (-1 for periodic)");
 
+  newSetting("BOX PERIODIC",
+             "NONE",
+             "Periodic directions of the BOX domain (e.g. XY); the faces of the other directions get BOX BOUNDARY FLAG",
+             {"NONE", "X", "Y", "Z", "XY", "XZ", "YZ", "XYZ"});
+
+  newSetting("BOX RANKS Z",
+             "0",
+             "Hex BOX: number of ranks along z (0: automatic factorization of the rank count)");
+
   newSetting("POLYNOMIAL DEGREE",
              "4",
              "Degree of polynomial finite element space",
@@ -126,6 +135,8 @@ void meshSettings_t::report() {
       }
 
       reportSetting("BOX BOUNDARY FLAG");
+      reportSetting("BOX PERIODIC");
+      reportSetting("BOX RANKS Z");
     }
 
     reportSetting("POLYNOMIAL DEGREE");
