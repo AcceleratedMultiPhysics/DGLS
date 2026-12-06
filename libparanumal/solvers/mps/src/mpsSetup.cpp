@@ -356,6 +356,36 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
                                                   kernelInfo);
   }
 
+  settings.getSetting("LEVEL SET CUBATURE", levelSetCubature);
+  if (levelSetCubature>0) {
+    LIBP_ABORT("mps: LEVEL SET CUBATURE is implemented for quads only", mesh.elementType!=Mesh::QUADRILATERALS);
+    const int cq = levelSetCubature, nq = mesh.Nq;
+    memory<dfloat> cr, cw, I;
+    mesh.JacobiGQ(0, 0, cq-1, cr, cw);                    // cq Gauss points
+    mesh.InterpolationMatrix1D(mesh.N, mesh.gllz, cr, I); // cq x nq
+    // P = (I^T W I)^{-1} I^T W  (exact L2 projection onto degree N)
+    memory<dfloat> M(nq*nq, 0.0), P(nq*cq, 0.0);
+    for (int i=0;i<nq;++i) for (int j=0;j<nq;++j) {
+      dfloat m = 0.0; for (int q=0;q<cq;++q) m += I[q*nq+i]*cw[q]*I[q*nq+j];
+      M[i*nq+j] = m;
+    }
+    linAlg_t::matrixInverse(nq, M);
+    for (int i=0;i<nq;++i) for (int q=0;q<cq;++q) {
+      dfloat p = 0.0; for (int j=0;j<nq;++j) p += M[i*nq+j]*I[q*nq+j]*cw[q];
+      P[i*cq+q] = p;
+    }
+    // L = M1^{-1} W_gll: maps the lumped-mass (collocated) surface lift to the full mass matrix
+    memory<dfloat> L(nq*nq, 0.0);
+    for (int i=0;i<nq;++i) for (int j=0;j<nq;++j) L[i*nq+j] = M[i*nq+j]*mesh.gllw[j];
+    o_lsCubLift   = platform.malloc<dfloat>(L);
+    o_lsCubInterp = platform.malloc<dfloat>(I);
+    o_lsCubProj   = platform.malloc<dfloat>(P);
+    properties_t cubInfo = kernelInfo;
+    cubInfo["defines/" "p_cubNq"] = cq;
+    levelSetCubatureKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetCubatureQuad2D" + oklFileSuffix,
+                                                  "mpsLevelSetCubatureQuad2D", cubInfo);
+  }
+
   fileName   = oklFilePrefix + "mpsLevelSetDetector" + suffix + oklFileSuffix;
   kernelName = "mpsLevelSetDetector" + suffix;
   levelSetDetectorKernel = platform.buildKernel(fileName, kernelName, kernelInfo);

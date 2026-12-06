@@ -261,6 +261,9 @@ public:
   kernel_t bandCutKernel;
   kernel_t bandTaperKernel;
   kernel_t levelSetWallSlipKernel;
+  kernel_t levelSetCubatureKernel;
+  int levelSetCubature = 0;   // LEVEL SET CUBATURE: Gauss points per direction of the over-integrated DG volume term (0: off)
+  deviceMemory<dfloat> o_lsCubInterp, o_lsCubProj, o_lsCubLift;
   kernel_t levelSetWallContactKernel;
   int levelSetWallCondition = 0;   // LEVEL SET WALL CONDITION: contact angle reset of the wall nodes after each substep
   int levelSetWallSlip = 0;   // LEVEL SET WALL SLIP: slip of the level set transport velocity at wall nodes
@@ -318,6 +321,7 @@ public:
   dfloat restartDt = 0.0;
   void WriteCheckpoint(const dfloat time, const int tstep);
   bool ReadCheckpoint(dfloat& time, int& tstep);
+  bool restoredBand = false;   // the restart restored the band layers and subcell marks (checkpoint version 2)
   void ProbeOutput(const dfloat time);
   void ProfileOutput(const dfloat time);
   bool profileStarted = false;

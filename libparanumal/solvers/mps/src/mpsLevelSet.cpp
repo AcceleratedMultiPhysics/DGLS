@@ -137,6 +137,11 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
                         o_Phi,
                         o_phiEdge,
                         o_RHS);
+
+  // over-integrated volume term with the consistent (full) mass matrix in the DG elements
+  if (levelSetCubature>0)
+    levelSetCubatureKernel(NbandElements, o_bandElements, mesh.o_vgeo, mesh.o_D, o_lsCubInterp, o_lsCubProj,
+                           o_lsCubLift, o_elementMark, o_U, o_Phi, o_RHS);
 }
 
 // one low storage RK4 step, updating only the band elements

@@ -43,6 +43,10 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "1.0",
              "Multiplier for timestep stability bound");
 
+  newSetting("LEVEL SET CFL NUMBER",
+             "0",
+             "CFL number of the level set substeps within a flow step (dt_LS = CFL h/(|u|max (N+1)^2)); 0: use CFL NUMBER");
+
   newSetting("START TIME",
              "0",
              "Start time for time integration");
@@ -243,6 +247,10 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "FALSE",
              "Level set transport velocity on wall face nodes = tangential velocity of the first interior node (numerical slip of the contact point over one node spacing; the flow keeps its wall condition). TRUE, OUTER (all nodes between the wall and the fastest node of each normal grid line of the wall element take its tangential velocity) or FALSE; quads and hexes");
 
+  newSetting("LEVEL SET CUBATURE",
+             "0",
+             "Volume term of the level set equation in the DG elements by over-integration: L2 projection (full mass matrix) of u.grad(phi) evaluated at this number of Gauss points per direction, as in a quadrature-based DG level set; the wall node values then move with the velocity inside the wall element (0: collocation at the GLL nodes; quads only)");
+
   newSetting("LEVEL SET WALL CONDITION",
              "FALSE",
              "After every level set substep, reset phi on wall face nodes near contact points from the first interior node with the contact angle condition phi_w = phi_1 - d cos(theta) (CONTACT ANGLE; 90 degrees: phi_w = phi_1). TRUE or FALSE, quads only");
@@ -396,6 +404,7 @@ void mpsSettings_t::report() {
     reportSetting("DATA FILE");
     reportSetting("TIME INTEGRATOR");
     reportSetting("CFL NUMBER");
+    reportSetting("LEVEL SET CFL NUMBER");
     reportSetting("START TIME");
     reportSetting("FINAL TIME");
     reportSetting("SUBCELL MARKING");
@@ -461,6 +470,7 @@ void mpsSettings_t::report() {
       reportSetting("CONTACT LINE SLIP WIDTH");
       reportSetting("LEVEL SET WALL SLIP");
       reportSetting("LEVEL SET WALL CONDITION");
+      reportSetting("LEVEL SET CUBATURE");
       reportSetting("WALL BOUNDARY FLAGS");
       reportSetting("SYMMETRY BOUNDARY FLAGS");
       reportSetting("WALL REINITIALIZATION");

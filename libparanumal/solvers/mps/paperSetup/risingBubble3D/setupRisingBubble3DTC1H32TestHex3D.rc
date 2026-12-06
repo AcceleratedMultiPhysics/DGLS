@@ -1,5 +1,5 @@
 # 3D rising bubble benchmark TC1, h=1/32, N=4, test to t=0.1; written by make_setups.py
-# Polaris (from solvers/mps): qsub -v SETUP=paperSetup/risingBubble3D/setupRisingBubble3DTC1H32TestHex3D.rc paperSetup/risingBubble3D/pbs_rb3d.sh
+# Polaris (from solvers/mps): paperSetup/risingBubble3D/submit_polaris.sh TC1 H32 test
 [FORMAT]
 2.0
 
@@ -185,4 +185,7 @@ CHEBYSHEV
 
 [OUTPUT INTERFACE]
 TRUE
+
+[CHECKPOINT INTERVAL]
+0.05
 

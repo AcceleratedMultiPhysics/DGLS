@@ -640,7 +640,7 @@ void mps_t::RunFlow(){
   // above (RESTART LEVEL SET INITIAL, e.g. bubbles added to a single-phase flow)
   int restartStep = 0;
   const bool restarted = ReadCheckpoint(startTime, restartStep);
-  if (restarted && !settings.compareSetting("RESTART LEVEL SET", "INITIAL")) {
+  if (restarted && !settings.compareSetting("RESTART LEVEL SET", "INITIAL") && !restoredBand) {
     BandBuild(true);
     MarkElements(o_phi);
   }
@@ -676,12 +676,22 @@ void mps_t::RunFlow(){
 
   dfloat time = startTime;
   int tstep = restarted ? restartStep : 0;
-  // a restarted run continues the numbering of the output files (frame k at t = k * interval * stride), so that the
-  // frames of the run it continues are not overwritten
+  // Outputs, checkpoints and probes lie on fixed grids t0 + k*interval (t0 = START TIME of the setting). A restarted run
+  // continues them: outputs k = 0..kDone (t_k <= restart time) were written by the run it continues (an output is written
+  // before a checkpoint of the same step), so the report counter (.tri index) and the frame counter continue from
+  // kDone+1 and the next output is at t_{kDone+1}, also when the checkpoint was written at an arbitrary time (CHECKPOINT
+  // WALLTIME). No report is written at the restart time itself.
+  dfloat gridStart = 0.0;
+  settings.getSetting("START TIME", gridStart);
+  auto nextOnGrid = [&](const dfloat t, const dfloat iv) {
+    const dfloat k = std::floor((t - gridStart)/iv + 1e-6);
+    return gridStart + (k + 1.0)*iv;
+  };
   if (restarted) {
     int stride = 1;
     settings.getSetting("OUTPUT FILE STRIDE", stride);
-    NreportCalls = (int)std::lround(time/outputInterval);
+    const int kDone = (int)std::floor((time - gridStart)/outputInterval + 1e-6);
+    NreportCalls = kDone + 1;
     outputFrame = (NreportCalls + std::max(1, stride) - 1)/std::max(1, stride);
   }
 
@@ -690,19 +700,19 @@ void mps_t::RunFlow(){
   dfloat checkpointInterval = 0.0, checkpointWalltime = 0.0;
   settings.getSetting("CHECKPOINT INTERVAL", checkpointInterval);
   settings.getSetting("CHECKPOINT WALLTIME", checkpointWalltime);
-  dfloat checkpointTime = time + checkpointInterval;
+  dfloat checkpointTime = restarted ? nextOnGrid(time, checkpointInterval) : time + checkpointInterval;
   const double wall0 = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   bool wallStop = false;
   int lastCheckpointStep = -1;
-  Report(time, tstep);
-  dfloat outputTime = time + outputInterval;
+  if (!restarted) Report(time, tstep);
+  dfloat outputTime = restarted ? nextOnGrid(time, outputInterval) : time + outputInterval;
   const dfloat tol = 1e-10*flowDt;
 
   // probes (PROBE FILE): located once, written every PROBE INTERVAL
   ProbeSetup();
   ProbeOutput(time);
   if (!restarted) ProfileOutput(time);
-  dfloat probeTime = time + probeInterval;
+  dfloat probeTime = (restarted && probeInterval > 0.0) ? nextOnGrid(time, probeInterval) : time + probeInterval;
 
   // performance run: TIMING WARMUP STEPS untimed steps, then TIMING STEPS timed ones, no output in between. The wall
   // clock is read after a device synchronization and a barrier, around the level set part (advection, reinitialization,
@@ -837,8 +847,10 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
   lsFlowDt = _dt;
 
   // level set CFL from the current flow velocity (ins estimate carries 1/h)
-  dfloat cfl = 1.0;
+  dfloat cfl = 1.0, lsCfl = 0.0;
   settings.getSetting("CFL NUMBER", cfl);
+  settings.getSetting("LEVEL SET CFL NUMBER", lsCfl);
+  if (lsCfl > 0.0) cfl = lsCfl;
   dfloat vmax = flow.MaxWaveSpeed(flow.o_u, t0);
   dfloat dtLS = (vmax > 0.0) ? cfl/(vmax*(mesh.N+1.)*(mesh.N+1.)) : _dt;
   NlsSubsteps = std::max(1, (int)ceil(_dt/dtLS - 1e-12));

@@ -1,5 +1,5 @@
 # 3D rising bubble benchmark TC2 (explicit viscosity, dt 7.8e-5), h=1/32, N=4; written by make_setups.py
-# Polaris (from solvers/mps): qsub -v SETUP=paperSetup/risingBubble3D/setupRisingBubble3DTC2H32Hex3D.rc paperSetup/risingBubble3D/pbs_rb3d.sh
+# Polaris (from solvers/mps): paperSetup/risingBubble3D/submit_polaris.sh TC2 H32
 [FORMAT]
 2.0
 
@@ -191,4 +191,7 @@ CHEBYSHEV
 
 [OUTPUT INTERFACE]
 TRUE
+
+[CHECKPOINT INTERVAL]
+0.1
 

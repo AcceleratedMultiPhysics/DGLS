@@ -1,0 +1,147 @@
+// LEVEL SET CUBATURE: volume term of phi_t + u.grad(phi) = 0 in the DG (unmarked) elements by over-integration,
+// as in a quadrature-based (modal) DG level set (Marchandise & Remacle 2006):
+//   rhs = - P_N( u_N . grad(phi_N) ),
+// the exact L2 projection (full mass matrix) onto Q_N of the product evaluated at p_cubNq x p_cubNq Gauss points.
+// Unlike the collocated form -u_i.grad(phi)_i, the value at a wall node then depends on the velocity inside the element,
+// so a no-slip wall (u = 0 on the wall nodes) does not freeze phi there. Runs AFTER the surface kernel: on input rhs is
+// the collocated (lumped GLL mass) volume + surface term; the surface part s = rhs + u_i.grad(phi)_i is mapped to the
+// same full mass matrix, M^{-1} M_L s (tensor product of cubLift = M1^{-1} W_gll), so the scheme is the consistent
+// weak DG form with exact mass matrix (lumped volume / full surface mixing makes wall phi overshoot with the wrong sign).
+// Marked (subcell FV) elements are left untouched. Affine quads (constant geometric factors).
+//   cubInterp: p_cubNq x p_Nq (GLL -> Gauss), cubProj: p_Nq x p_cubNq = (I^T W I)^{-1} I^T W, cubLift: p_Nq x p_Nq
+@kernel void mpsLevelSetCubatureQuad2D(const dlong Nlist,
+                                       @restrict const  dlong  *  list,
+                                       @restrict const  dfloat *  vgeo,
+                                       @restrict const  dfloat *  D,
+                                       @restrict const  dfloat *  cubInterp,
+                                       @restrict const  dfloat *  cubProj,
+                                       @restrict const  dfloat *  cubLift,
+                                       @restrict const  int    *  elementMark,
+                                       @restrict const  dfloat *  U,
+                                       @restrict const  dfloat *  phi,
+                                       @restrict dfloat *  rhs){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    const dlong e = list[l];
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_I[p_cubNq][p_Nq];
+    @shared dfloat s_P[p_Nq][p_cubNq];
+    @shared dfloat s_phi[p_Nq][p_Nq];
+    @shared dfloat s_f[4][p_Nq][p_Nq];          // ur, us, phi_r, phi_s at the GLL nodes
+    @shared dfloat s_g[4][p_Nq][p_cubNq];       // after interpolation in r
+    @shared dfloat s_c[p_cubNq][p_cubNq];       // -(ur phi_r + us phi_s) at the Gauss points
+    @shared dfloat s_t[p_cubNq][p_Nq];          // after projection in r
+    @shared dfloat s_L[p_Nq][p_Nq];
+    @shared dfloat s_s[p_Nq][p_Nq];             // surface part of the collocated rhs
+    @shared dfloat s_u[p_Nq][p_Nq];             // after lifting in r
+
+    const int mark = elementMark[e];
+
+    for(int b=0;b<p_cubNq;++b;@inner(1)){
+      for(int a=0;a<p_cubNq;++a;@inner(0)){
+        if (a<p_Nq) s_I[b][a] = cubInterp[b*p_Nq+a];
+        if (b<p_Nq) s_P[b][a] = cubProj[b*p_cubNq+a];
+        if (a<p_Nq && b<p_Nq) {
+          s_D[b][a] = D[b*p_Nq+a];
+          s_L[b][a] = cubLift[b*p_Nq+a];
+          const dlong id = e*p_Np + b*p_Nq + a;
+          s_phi[b][a] = phi[id];
+          const dlong gbase = e*p_Np*p_Nvgeo + b*p_Nq + a;
+          const dfloat rx = vgeo[gbase+p_Np*p_RXID];
+          const dfloat ry = vgeo[gbase+p_Np*p_RYID];
+          const dfloat sx = vgeo[gbase+p_Np*p_SXID];
+          const dfloat sy = vgeo[gbase+p_Np*p_SYID];
+          const dlong vid = e*p_Np*p_NVfields + b*p_Nq + a;
+          const dfloat u = U[vid + 0*p_Np];
+          const dfloat v = U[vid + 1*p_Np];
+          s_f[0][b][a] = u*rx + v*ry;
+          s_f[1][b][a] = u*sx + v*sy;
+        }
+      }
+    }
+
+    // reference derivatives of phi at the GLL nodes
+    for(int b=0;b<p_cubNq;++b;@inner(1)){
+      for(int a=0;a<p_cubNq;++a;@inner(0)){
+        if (mark==0 && a<p_Nq && b<p_Nq) {
+          dfloat pr = 0.0, ps = 0.0;
+          #pragma unroll p_Nq
+          for(int n=0;n<p_Nq;++n){
+            pr += s_D[a][n]*s_phi[b][n];
+            ps += s_D[b][n]*s_phi[n][a];
+          }
+          s_f[2][b][a] = pr;
+          s_f[3][b][a] = ps;
+          s_s[b][a] = rhs[e*p_Np + b*p_Nq + a] + s_f[0][b][a]*pr + s_f[1][b][a]*ps;
+        }
+      }
+    }
+
+    // interpolate in r: s_g[f][j][a] = sum_i I[a][i] f[j][i]
+    for(int b=0;b<p_cubNq;++b;@inner(1)){
+      for(int a=0;a<p_cubNq;++a;@inner(0)){
+        if (mark==0 && b<p_Nq) {
+          #pragma unroll 4
+          for(int f=0;f<4;++f){
+            dfloat r = 0.0;
+            #pragma unroll p_Nq
+            for(int i=0;i<p_Nq;++i) r += s_I[a][i]*s_f[f][b][i];
+            s_g[f][b][a] = r;
+          }
+        }
+      }
+    }
+
+    // interpolate in s and form the product at the Gauss points
+    for(int b=0;b<p_cubNq;++b;@inner(1)){
+      for(int a=0;a<p_cubNq;++a;@inner(0)){
+        if (mark==0) {
+          dfloat q[4];
+          #pragma unroll 4
+          for(int f=0;f<4;++f){
+            dfloat r = 0.0;
+            #pragma unroll p_Nq
+            for(int j=0;j<p_Nq;++j) r += s_I[b][j]*s_g[f][j][a];
+            q[f] = r;
+          }
+          s_c[b][a] = -(q[0]*q[2] + q[1]*q[3]);
+        }
+      }
+    }
+
+    // project in r: s_t[b][i] = sum_a P[i][a] c[b][a]
+    for(int b=0;b<p_cubNq;++b;@inner(1)){
+      for(int a=0;a<p_cubNq;++a;@inner(0)){
+        if (mark==0 && a<p_Nq) {
+          dfloat r = 0.0;
+          #pragma unroll p_cubNq
+          for(int m=0;m<p_cubNq;++m) r += s_P[a][m]*s_c[b][m];
+          s_t[b][a] = r;
+        }
+        // lift the surface part in r: s_u[b][i] = sum_n L[i][n] s[b][n]
+        if (mark==0 && a<p_Nq && b<p_Nq) {
+          dfloat r = 0.0;
+          #pragma unroll p_Nq
+          for(int n=0;n<p_Nq;++n) r += s_L[a][n]*s_s[b][n];
+          s_u[b][a] = r;
+        }
+      }
+    }
+
+    // project in s and store
+    for(int b=0;b<p_cubNq;++b;@inner(1)){
+      for(int a=0;a<p_cubNq;++a;@inner(0)){
+        if (mark==0 && a<p_Nq && b<p_Nq) {
+          dfloat r = 0.0;
+          #pragma unroll p_cubNq
+          for(int m=0;m<p_cubNq;++m) r += s_P[b][m]*s_t[m][a];
+          #pragma unroll p_Nq
+          for(int n=0;n<p_Nq;++n) r += s_L[b][n]*s_u[n][a];
+          rhs[e*p_Np + b*p_Nq + a] = r;
+        }
+      }
+    }
+  }
+}
