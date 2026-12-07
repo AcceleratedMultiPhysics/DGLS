@@ -1,12 +1,12 @@
 #!/bin/bash
 # Submit one 3D rising bubble run on Polaris (run from solvers/mps):
-#   paperSetup/risingBubble3D/submit_polaris.sh TC1|TC2|TC2Impl H32|H64 [test]
+#   paperSetup/risingBubble3D/submit_polaris.sh TC1|TC2 H32|H64 [test]
 # h=1/32: 1 node (4 ranks); h=1/64: 2 nodes (8 ranks). Every job continues from the run's own last checkpoint
 # (CONTINUE=1), so the same command resubmits a preempted or timed-out run; it stops CHKMARGIN hours before the walltime
 # with a checkpoint. Environment overrides: WALL (hh:mm:ss), QUEUE (default preemptable), CHKMARGIN (h; default 10% of
 # the walltime, between 0.1 and 0.5 h).
 set -e
-TC=${1:?TC1, TC2 or TC2Impl}; H=${2:?H32 or H64}; TEST=${3:-}
+TC=${1:?TC1 or TC2}; H=${2:?H32 or H64}; TEST=${3:-}
 D=paperSetup/risingBubble3D
 SUF=""; [ "${TEST}" = test ] && SUF=Test
 SETUP=${D}/setupRisingBubble3D${TC}${H}${SUF}Hex3D.rc
@@ -22,7 +22,7 @@ NRANKS=$((4*NODES))
 if [ "${TEST}" = test ]; then DEF=01:00:00; else
   case ${TC}${H} in
     TC1H32) DEF=03:00:00 ;;  TC1H64) DEF=12:00:00 ;;
-    TC2H32) DEF=12:00:00 ;;  TC2H64) DEF=72:00:00 ;;  TC2ImplH64) DEF=48:00:00 ;;
+    TC2H32) DEF=12:00:00 ;;  TC2H64) DEF=72:00:00 ;;
   esac
 fi
 WALL=${WALL:-$DEF}

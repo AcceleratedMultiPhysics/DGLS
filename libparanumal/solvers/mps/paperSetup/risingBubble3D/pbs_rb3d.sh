@@ -22,8 +22,6 @@ NNODES=$(wc -l < ${PBS_NODEFILE})
 NRANKS=${NRANKS:-$((4*NNODES))}
 PPN=$(( (NRANKS + NNODES - 1) / NNODES ))
 
-# build environment: load the modules mpsMain was built with, e.g.
-# module use /soft/modulefiles; module load PrgEnv-gnu cudatoolkit-standalone
 export OCCA_CACHE_DIR=${OCCA_CACHE_DIR:-${PBS_O_WORKDIR}/.occa}
 # halo exchanges stage through the host unless libParanumal was built with -DGPU_AWARE_MPI; then set GPU_AWARE=1
 if [ "${GPU_AWARE:-0}" = 1 ]; then export MPICH_GPU_SUPPORT_ENABLED=1; fi
