@@ -58,7 +58,7 @@ SOFTWARE.
         const dlong id = e*p_Np*p_NVfields + j*p_Nq + i;
         s_u[j][i] = U[id + 0*p_Np];
         s_v[j][i] = U[id + 1*p_Np];
-        if (j==0 && i<p_Nfaces) s_wall[i] = mpsIsWall(EToB[e*p_Nfaces + i]) ? 1 : 0;
+        if (j==0) for (int f=i;f<p_Nfaces;f+=p_Nq) s_wall[f] = mpsIsWall(EToB[e*p_Nfaces + f]) ? 1 : 0;
       }
     }
 
@@ -227,12 +227,15 @@ SOFTWARE.
           s_v[k][j][i] = U[id + 1*p_Np];
           s_w[k][j][i] = U[id + 2*p_Np];
         }
-        if (j==0 && i<p_Nfaces) {
-          s_wall[i] = mpsIsWall(EToB[e*p_Nfaces + i]) ? 1 : 0;
-          const dlong sk = e*p_Nfp*p_Nfaces + i*p_Nfp;
-          s_n[i][0] = sgeo[sk*p_Nsgeo+p_NXID];
-          s_n[i][1] = sgeo[sk*p_Nsgeo+p_NYID];
-          s_n[i][2] = sgeo[sk*p_Nsgeo+p_NZID];
+        // all six faces, also when Nq < 6 (N = 4: Nq = 5 threads per row, the top face was left uninitialized)
+        if (j==0) {
+          for (int f=i;f<p_Nfaces;f+=p_Nq) {
+            s_wall[f] = mpsIsWall(EToB[e*p_Nfaces + f]) ? 1 : 0;
+            const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp;
+            s_n[f][0] = sgeo[sk*p_Nsgeo+p_NXID];
+            s_n[f][1] = sgeo[sk*p_Nsgeo+p_NYID];
+            s_n[f][2] = sgeo[sk*p_Nsgeo+p_NZID];
+          }
         }
       }
     }

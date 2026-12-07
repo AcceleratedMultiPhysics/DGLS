@@ -97,6 +97,9 @@ void mesh_t::Setup(platform_t& _platform, meshSettings_t& _settings,
   // compute surface geofacs
   SurfaceGeometricFactors();
 
+  // volume and cylinder wall area of curved meshes (MESH CYLINDER RADIUS > 0)
+  if (elementType==Mesh::HEXAHEDRA) ReportCylinderGeometryHex3D();
+
   // label local/global gather elements
   GatherScatterSetup();
 }

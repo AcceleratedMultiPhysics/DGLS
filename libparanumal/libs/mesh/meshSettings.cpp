@@ -91,6 +91,18 @@ meshSettings_t::meshSettings_t(comm_t _comm):
              "0",
              "Hex BOX: number of ranks along z (0: automatic factorization of the rank count)");
 
+  newSetting("MESH CYLINDER RADIUS",
+             "0",
+             "Hex meshes: curve the element faces whose vertices lie on a vertical cylinder (axis along z) of this radius (0: off)");
+
+  newSetting("MESH CYLINDER CENTER X",
+             "0",
+             "x of the cylinder axis (MESH CYLINDER RADIUS)");
+
+  newSetting("MESH CYLINDER CENTER Y",
+             "0",
+             "y of the cylinder axis (MESH CYLINDER RADIUS)");
+
   newSetting("POLYNOMIAL DEGREE",
              "4",
              "Degree of polynomial finite element space",
@@ -140,6 +152,13 @@ void meshSettings_t::report() {
     }
 
     reportSetting("POLYNOMIAL DEGREE");
+    dfloat cylR = 0.0;
+    getSetting("MESH CYLINDER RADIUS", cylR);
+    if (cylR > 0.0) {
+      reportSetting("MESH CYLINDER RADIUS");
+      reportSetting("MESH CYLINDER CENTER X");
+      reportSetting("MESH CYLINDER CENTER Y");
+    }
 
     if (!compareSetting("MESH FILE","BOX")) {
       paradogs::ReportSettings(*this);

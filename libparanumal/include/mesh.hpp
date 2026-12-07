@@ -644,6 +644,9 @@ class mesh_t {
   void PhysicalNodesQuad3D();
   void PhysicalNodesTet3D();
   void PhysicalNodesHex3D();
+  /* curved hexes on a vertical cylinder (MESH CYLINDER RADIUS > 0) and a check of the curved geometry */
+  void CurveCylinderHex3D();
+  void ReportCylinderGeometryHex3D();
 
   // compute geometric factors for local to physical map
   void GeometricFactors() {

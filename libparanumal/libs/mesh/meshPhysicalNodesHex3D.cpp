@@ -106,6 +106,9 @@ void mesh_t::PhysicalNodesHex3D(){
     }
   }
 
+  // curve the faces on a cylinder (MESH CYLINDER RADIUS > 0)
+  CurveCylinderHex3D();
+
   o_x = platform.malloc<dfloat>(x);
   o_y = platform.malloc<dfloat>(y);
   o_z = platform.malloc<dfloat>(z);
