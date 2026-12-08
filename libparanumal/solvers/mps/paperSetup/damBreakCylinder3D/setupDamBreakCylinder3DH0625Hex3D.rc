@@ -1,5 +1,5 @@
 # 3D dam break with a cylinder, h = 0.0625 m, hc = 0.03 near the cylinder, N = 4, to t = 3 s (Polaris, 8 GPUs).
-# mesh: python3 meshes/genTankCylinderHex.py meshes/mrcyl_h0625c03t.msh 0.0625 hc=0.03 TOP=1   (98016 hexes, closed top)
+# mesh: python3 meshes/genTankCylinderHex.py meshes/mrcyl_h0625c03.msh 0.0625 hc=0.03   (98016 hexes, open top)
 # about 12.3K hexes per GPU on 8 ranks; 96 faces around the cylinder, 5 O-grid layers
 # level set wall slip TRUE (first interior node); OUTER gave a water sheet on the side walls in 3D
 [FORMAT]
@@ -9,7 +9,7 @@
 data/mpsDamBreakCylinder3D.h
 
 [MESH FILE]
-meshes/mrcyl_h0625c03t.msh
+meshes/mrcyl_h0625c03.msh
 
 [MESH DIMENSION]
 3

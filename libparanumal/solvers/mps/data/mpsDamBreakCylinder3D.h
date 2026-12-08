@@ -35,6 +35,8 @@ SOFTWARE.
 #define MPS_DAM_HW 1.5
 #define MPS_DAM_H  1.0
 #define MPS_DAM_G  9.81
+// level set value of the air entering through the open top (the water stays > 0.37 below the lid)
+#define MPS_DAM_TOPPHI 0.25
 
 // signed distance to an axis-aligned rectangle with center (cx,cz) and half widths (hx,hz)
 dfloat mpsBoxDistance(const dfloat x, const dfloat z,
@@ -73,6 +75,7 @@ dfloat mpsDamPhi(const dfloat x, const dfloat z){
     *(vB) = 0.f;                    \
     *(wB) = 0.f;                    \
   } else if(bc==3){                 \
+    /* open top: zero gradient (removing the incoming normal velocity here blew up at t = 0.03: air must enter above the falling column) */ \
     *(uB) = uM;                     \
     *(vB) = vM;                     \
     *(wB) = wM;                     \
@@ -153,5 +156,8 @@ dfloat mpsDamPhi(const dfloat x, const dfloat z){
 
 #define mpsLevelSetDirichletConditions3D(bc, t, x, y, z, nx, ny, nz, phiM, phiB) \
 {                                                                          \
-  *(phiB) = phiM;                                                          \
+  /* open top (outflow): what enters is air at least MPS_DAM_TOPPHI from the water (upwind inflow value); with */ \
+  /* phiB = phiM the band extension and reinitialization left phi falling to 0 at the lid and the inflowing air */ \
+  /* carried it below zero (false water under the lid from t = 0.51, blow-up at t = 0.61) */ \
+  *(phiB) = (bc==3) ? ((phiM) > MPS_DAM_TOPPHI ? (phiM) : MPS_DAM_TOPPHI) : (phiM); \
 }

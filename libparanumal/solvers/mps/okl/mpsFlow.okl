@@ -41,7 +41,7 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
 @kernel void mpsProperties(const dlong N,
                            const int densityScaling,
                            const int harmonic,
-                           const dfloat eps,
+                           @restrict const  dfloat *  eps,
                            const dfloat rhoIn,
                            const dfloat rhoOut,
                            const dfloat muIn,
@@ -52,7 +52,7 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
                            @restrict dfloat *  H,
                            @restrict dfloat *  G){
   for(dlong n=0;n<N;++n;@tile(p_blockSize,@outer,@inner)){
-    const dfloat h = mpsFlowHeaviside(phi[n], eps);
+    const dfloat h = mpsFlowHeaviside(phi[n], eps[n]);
     H[n]   = h;
     rho[n] = harmonic ? 1.0/((1.0 - h)/rhoOut + h/rhoIn) : rhoOut + (rhoIn - rhoOut)*h;
     mu[n]  = muOut  + (muIn  - muOut)*h;

@@ -177,7 +177,9 @@ public:
   dfloat rhoMean = 0.0, domainVolume = 0.0;
   dfloat driveX = 0.0, driveY = 0.0, driveZ = 0.0;   // DRIVING FORCE: uniform force per unit volume
   dfloat rho0, nu0;        // constant density and viscosity of the split operators
-  dfloat propertyEps;      // property transition half width
+  dfloat propertyEps;      // property transition half width (HMIN scale; the smallest nodal value with LOCAL)
+  int propertyLocal = 0;   // PROPERTY THICKNESS SCALE LOCAL: nodal half width from the sizes of the elements at the node
+  deviceMemory<dfloat> o_propEps;  // nodal half width of the property transition
   dfloat kappaMax;         // curvature limit
   int flowOrder, pressureOrder;
   int explicitViscous;

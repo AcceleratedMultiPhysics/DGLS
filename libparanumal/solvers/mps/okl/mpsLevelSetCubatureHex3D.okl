@@ -1,0 +1,214 @@
+/*
+
+The MIT License (MIT)
+
+Copyright (c) 2017-2022 Tim Warburton, Noel Chalmers, Jesse Chan, Ali Karakus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+
+// LEVEL SET CUBATURE on hexahedra (see mpsLevelSetCubatureQuad2D.okl): volume term of phi_t + u.grad(phi) = 0 in the
+// DG (unmarked) elements by over-integration,
+//   rhs = - P_N( ur phi_r + us phi_s + ut phi_t ),
+// with the contravariant velocities ur = u.grad(r), ... and the reference derivatives of phi interpolated from the GLL
+// nodes to p_cubNq^3 Gauss points, the product formed there, and projected back by the L2 projection onto Q_N in the
+// reference element (tensor product of cubProj = (I^T W I)^{-1} I^T W). The surface part of the collocated rhs on input,
+// s = rhs + ur_i phi_r,i + ..., is mapped to the same full mass matrix, (L x L x L) s with cubLift = M1^{-1} W_gll.
+// The reference element mass matrix is used (Jacobian weight left out): exact for affine hexes, a consistent
+// approximation on the curved/trilinear O-grid hexes. Marked (subcell FV) elements are left untouched.
+// Sum factorization with two flat shared buffers reused between the stages:
+//   X: f[6][Nq][Nq][Nq] (GLL) -> g2[6][Nq][cq][cq] -> t1[cq][cq][Nq]
+//   Y: g1[6][Nq][Nq][cq]      -> c[cq][cq][cq]     -> t2[cq][Nq][Nq]
+// Index order [k][j][i] (i along r, j along s, k along t); fields 0-2: ur,us,ut, 3-5: phi_r,phi_s,phi_t.
+
+#define p_cq p_cubNq
+#define cubThreads                              \
+  for(int c=0;c<p_cq;++c;@inner(2))             \
+    for(int b=0;b<p_cq;++b;@inner(1))           \
+      for(int a=0;a<p_cq;++a;@inner(0))
+
+#define p_NX (6*p_Nq*p_cq*p_cq)
+#define p_NY ((6*p_Nq*p_Nq*p_cq > p_cq*p_cq*p_cq) ? 6*p_Nq*p_Nq*p_cq : p_cq*p_cq*p_cq)
+
+// flat indices
+#define F_ID(f,k,j,i)   ((((f)*p_Nq + (k))*p_Nq + (j))*p_Nq + (i))
+#define G1_ID(f,k,j,a)  ((((f)*p_Nq + (k))*p_Nq + (j))*p_cq + (a))
+#define G2_ID(f,k,b,a)  ((((f)*p_Nq + (k))*p_cq + (b))*p_cq + (a))
+#define C_ID(c,b,a)     ((((c))*p_cq + (b))*p_cq + (a))
+#define T1_ID(c,b,i)    ((((c))*p_cq + (b))*p_Nq + (i))
+#define T2_ID(c,j,i)    ((((c))*p_Nq + (j))*p_Nq + (i))
+
+@kernel void mpsLevelSetCubatureHex3D(const dlong Nlist,
+                                      @restrict const  dlong  *  list,
+                                      @restrict const  dfloat *  vgeo,
+                                      @restrict const  dfloat *  D,
+                                      @restrict const  dfloat *  cubInterp,
+                                      @restrict const  dfloat *  cubProj,
+                                      @restrict const  dfloat *  cubLift,
+                                      @restrict const  int    *  elementMark,
+                                      @restrict const  dfloat *  U,
+                                      @restrict const  dfloat *  phi,
+                                      @restrict dfloat *  rhs){
+
+  for(dlong l=0;l<Nlist;++l;@outer(0)){
+
+    const dlong e = list[l];
+
+    @shared dfloat s_D[p_Nq][p_Nq];
+    @shared dfloat s_I[p_cq][p_Nq];
+    @shared dfloat s_P[p_Nq][p_cq];
+    @shared dfloat s_L[p_Nq][p_Nq];
+    @shared dfloat s_phi[p_Nq][p_Nq][p_Nq];
+    @shared dfloat s_s[p_Nq][p_Nq][p_Nq];      // surface part of the collocated rhs
+    @shared dfloat s_u1[p_Nq][p_Nq][p_Nq];     // surface part lifted in r
+    @shared dfloat s_u2[p_Nq][p_Nq][p_Nq];     // ... and in s
+    @shared dfloat s_X[p_NX];
+    @shared dfloat s_Y[p_NY];
+
+    const int mark = elementMark[e];
+
+    // operators, phi and the contravariant velocities at the GLL nodes
+    cubThreads{
+      if (c==0) {
+        if (a<p_Nq) s_I[b][a] = cubInterp[b*p_Nq+a];
+        if (b<p_Nq) s_P[b][a] = cubProj[b*p_cq+a];
+        if (a<p_Nq && b<p_Nq) { s_D[b][a] = D[b*p_Nq+a]; s_L[b][a] = cubLift[b*p_Nq+a]; }
+      }
+      if (mark==0 && a<p_Nq && b<p_Nq && c<p_Nq) {
+        const int n = c*p_Nq*p_Nq + b*p_Nq + a;
+        s_phi[c][b][a] = phi[e*p_Np + n];
+        const dlong gbase = e*p_Np*p_Nvgeo + n;
+        const dfloat rx = vgeo[gbase+p_Np*p_RXID], ry = vgeo[gbase+p_Np*p_RYID], rz = vgeo[gbase+p_Np*p_RZID];
+        const dfloat sx = vgeo[gbase+p_Np*p_SXID], sy = vgeo[gbase+p_Np*p_SYID], sz = vgeo[gbase+p_Np*p_SZID];
+        const dfloat tx = vgeo[gbase+p_Np*p_TXID], ty = vgeo[gbase+p_Np*p_TYID], tz = vgeo[gbase+p_Np*p_TZID];
+        const dlong vid = e*p_Np*p_NVfields + n;
+        const dfloat u = U[vid + 0*p_Np], v = U[vid + 1*p_Np], w = U[vid + 2*p_Np];
+        s_X[F_ID(0,c,b,a)] = u*rx + v*ry + w*rz;
+        s_X[F_ID(1,c,b,a)] = u*sx + v*sy + w*sz;
+        s_X[F_ID(2,c,b,a)] = u*tx + v*ty + w*tz;
+      }
+    }
+
+    // reference derivatives of phi and the surface part of the input rhs
+    cubThreads{
+      if (mark==0 && a<p_Nq && b<p_Nq && c<p_Nq) {
+        dfloat pr = 0.0, ps = 0.0, pt = 0.0;
+        #pragma unroll p_Nq
+        for(int n=0;n<p_Nq;++n){
+          pr += s_D[a][n]*s_phi[c][b][n];
+          ps += s_D[b][n]*s_phi[c][n][a];
+          pt += s_D[c][n]*s_phi[n][b][a];
+        }
+        s_X[F_ID(3,c,b,a)] = pr;
+        s_X[F_ID(4,c,b,a)] = ps;
+        s_X[F_ID(5,c,b,a)] = pt;
+        s_s[c][b][a] = rhs[e*p_Np + c*p_Nq*p_Nq + b*p_Nq + a]
+                     + s_X[F_ID(0,c,b,a)]*pr + s_X[F_ID(1,c,b,a)]*ps + s_X[F_ID(2,c,b,a)]*pt;
+      }
+    }
+
+    // interpolate in r: g1[f][k][j][a] = sum_i I[a][i] f[f][k][j][i]   (thread (c,b,a) = (k,j,a))
+    cubThreads{
+      if (mark==0 && b<p_Nq && c<p_Nq) {
+        #pragma unroll 6
+        for(int f=0;f<6;++f){
+          dfloat r = 0.0;
+          #pragma unroll p_Nq
+          for(int i=0;i<p_Nq;++i) r += s_I[a][i]*s_X[F_ID(f,c,b,i)];
+          s_Y[G1_ID(f,c,b,a)] = r;
+        }
+      }
+      // lift the surface part in r
+      if (mark==0 && a<p_Nq && b<p_Nq && c<p_Nq) {
+        dfloat r = 0.0;
+        #pragma unroll p_Nq
+        for(int n=0;n<p_Nq;++n) r += s_L[a][n]*s_s[c][b][n];
+        s_u1[c][b][a] = r;
+      }
+    }
+
+    // interpolate in s: g2[f][k][b][a] = sum_j I[b][j] g1[f][k][j][a]   (thread (c,b,a) = (k,b,a))
+    cubThreads{
+      if (mark==0 && c<p_Nq) {
+        #pragma unroll 6
+        for(int f=0;f<6;++f){
+          dfloat r = 0.0;
+          #pragma unroll p_Nq
+          for(int j=0;j<p_Nq;++j) r += s_I[b][j]*s_Y[G1_ID(f,c,j,a)];
+          s_X[G2_ID(f,c,b,a)] = r;
+        }
+      }
+      // lift the surface part in s
+      if (mark==0 && a<p_Nq && b<p_Nq && c<p_Nq) {
+        dfloat r = 0.0;
+        #pragma unroll p_Nq
+        for(int n=0;n<p_Nq;++n) r += s_L[b][n]*s_u1[c][n][a];
+        s_u2[c][b][a] = r;
+      }
+    }
+
+    // interpolate in t and form the product at the Gauss points
+    cubThreads{
+      if (mark==0) {
+        dfloat q[6];
+        #pragma unroll 6
+        for(int f=0;f<6;++f){
+          dfloat r = 0.0;
+          #pragma unroll p_Nq
+          for(int k=0;k<p_Nq;++k) r += s_I[c][k]*s_X[G2_ID(f,k,b,a)];
+          q[f] = r;
+        }
+        s_Y[C_ID(c,b,a)] = -(q[0]*q[3] + q[1]*q[4] + q[2]*q[5]);
+      }
+    }
+
+    // project in r: t1[c][b][i] = sum_a P[i][a] cc[c][b][a]
+    cubThreads{
+      if (mark==0 && a<p_Nq) {
+        dfloat r = 0.0;
+        #pragma unroll p_cq
+        for(int m=0;m<p_cq;++m) r += s_P[a][m]*s_Y[C_ID(c,b,m)];
+        s_X[T1_ID(c,b,a)] = r;
+      }
+    }
+
+    // project in s: t2[c][j][i] = sum_b P[j][b] t1[c][b][i]
+    cubThreads{
+      if (mark==0 && a<p_Nq && b<p_Nq) {
+        dfloat r = 0.0;
+        #pragma unroll p_cq
+        for(int m=0;m<p_cq;++m) r += s_P[b][m]*s_X[T1_ID(c,m,a)];
+        s_Y[T2_ID(c,b,a)] = r;
+      }
+    }
+
+    // project in t, add the surface part lifted in t, store
+    cubThreads{
+      if (mark==0 && a<p_Nq && b<p_Nq && c<p_Nq) {
+        dfloat r = 0.0;
+        #pragma unroll p_cq
+        for(int m=0;m<p_cq;++m) r += s_P[c][m]*s_Y[T2_ID(m,b,a)];
+        #pragma unroll p_Nq
+        for(int n=0;n<p_Nq;++n) r += s_L[c][n]*s_u2[n][b][a];
+        rhs[e*p_Np + c*p_Nq*p_Nq + b*p_Nq + a] = r;
+      }
+    }
+  }
+}

@@ -1,12 +1,12 @@
 #!/bin/bash
 # 3D dam break with a vertical cylinder (Marchandise & Remacle 2006, sec. 4.4; paper sec:damcyl3d), curved hexes on the
-# cylinder, closed top (the open top let air flow in and created false water at the lid, run crashed at t = 0.61).
+# cylinder, open top (outflow; the level set of the air entering there is at least MPS_DAM_TOPPHI, data header).
 #   paperSetup/damBreakCylinder3D/run_dam3dcyl.sh 20       # setupDamBreakCylinder3DH20Hex3D.rc (h 0.2, hc 0.1: 3136 hexes)
-#   paperSetup/damBreakCylinder3D/run_dam3dcyl.sh 20NoSlip # the wall tests (20Node1 likewise), or 10, 0625
+#   paperSetup/damBreakCylinder3D/run_dam3dcyl.sh 20NoSlip # the wall tests (20Node1 likewise), or 10, 0625, 15N3NoSlip, 15C05N3NoSlip (N = 3)
 # The mesh is generated from the "# mesh:" line of the setup if it is missing (meshes are not in git).
 # Output: the setup's OUTPUT FILE NAME, log <name>.log next to it.  Stop: pkill -x mpsMain
 set -e
-n=${1:?usage: $0 20|20NoSlip|20Node1|10|0625}
+n=${1:?usage: $0 20|20NoSlip|20Node1|10|0625|15N3NoSlip|15C05N3NoSlip}
 cd "$(dirname "$0")/../.."
 S=paperSetup/damBreakCylinder3D/setupDamBreakCylinder3DH${n}Hex3D.rc
 [ -f $S ] || { echo "no setup $S"; exit 1; }

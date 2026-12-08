@@ -357,8 +357,11 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   }
 
   settings.getSetting("LEVEL SET CUBATURE", levelSetCubature);
+  if (levelSetCubature<0) levelSetCubature = mesh.N+2;   // default: N+2 Gauss points, as the flow (ins) cubature
   if (levelSetCubature>0) {
-    LIBP_ABORT("mps: LEVEL SET CUBATURE is implemented for quads only", mesh.elementType!=Mesh::QUADRILATERALS);
+    LIBP_ABORT("mps: LEVEL SET CUBATURE is implemented for quads and hexes only",
+               mesh.elementType!=Mesh::QUADRILATERALS && mesh.elementType!=Mesh::HEXAHEDRA);
+    LIBP_ABORT("mps: LEVEL SET CUBATURE needs at least N+1 points", levelSetCubature < mesh.Nq);
     const int cq = levelSetCubature, nq = mesh.Nq;
     memory<dfloat> cr, cw, I;
     mesh.JacobiGQ(0, 0, cq-1, cr, cw);                    // cq Gauss points
@@ -382,8 +385,8 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
     o_lsCubProj   = platform.malloc<dfloat>(P);
     properties_t cubInfo = kernelInfo;
     cubInfo["defines/" "p_cubNq"] = cq;
-    levelSetCubatureKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetCubatureQuad2D" + oklFileSuffix,
-                                                  "mpsLevelSetCubatureQuad2D", cubInfo);
+    levelSetCubatureKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetCubature" + suffix + oklFileSuffix,
+                                                  "mpsLevelSetCubature" + suffix, cubInfo);
   }
 
   fileName   = oklFilePrefix + "mpsLevelSetDetector" + suffix + oklFileSuffix;

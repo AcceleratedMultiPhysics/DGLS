@@ -178,6 +178,33 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   settings.getSetting("PROPERTY THICKNESS", thickness);
   settings.getSetting("VISCOUS SPLIT FACTOR", factor);
   propertyEps = thickness*hmin/mesh.N;
+  // nodal half width: THICKNESS h/N with h the global minimum (HMIN), or (LOCAL) the mean characteristic length of the
+  // elements sharing the node (continuous across element faces, so the properties have no jumps there)
+  propertyLocal = settings.compareSetting("PROPERTY THICKNESS SCALE","LOCAL") ? 1 : 0;
+  {
+    const dlong Nloc = mesh.Nelements*mesh.Np;
+    memory<dfloat> epsN(Nloc, propertyEps);
+    if (propertyLocal) {
+      memory<dfloat> cnt(Nloc, 1.0);
+      for (dlong e=0;e<mesh.Nelements;++e) {
+        const dfloat he = mesh.ElementCharacteristicLength(e);
+        for (int n=0;n<mesh.Np;++n) epsN[e*mesh.Np+n] = he;
+      }
+      nodeOgs.GatherScatter(epsN, 1, ogs::Add, ogs::Sym);
+      nodeOgs.GatherScatter(cnt,  1, ogs::Add, ogs::Sym);
+      dfloat emin = std::numeric_limits<dfloat>::max(), emax = 0.0;
+      for (dlong n=0;n<Nloc;++n) {
+        epsN[n] = thickness*epsN[n]/(cnt[n]*mesh.N);
+        emin = std::min(emin, epsN[n]); emax = std::max(emax, epsN[n]);
+      }
+      mesh.comm.Allreduce(emin, Comm::Min);
+      mesh.comm.Allreduce(emax, Comm::Max);
+      propertyEps = emin;
+      if (mesh.rank==0)
+        printf("mps: local property half width %g .. %g (global hmin scale %g)\n", emin, emax, thickness*hmin/mesh.N);
+    }
+    o_propEps = platform.malloc<dfloat>(epsN);
+  }
   harmonicDensity = settings.compareSetting("DENSITY INTERPOLATION","HARMONIC") ? 1 : 0;
   densityScaling = settings.compareSetting("SURFACE FORCE DENSITY SCALING","TRUE") ? 1 : 0;
   curvatureLSQ = settings.compareSetting("CURVATURE METHOD","LSQ") ? 1 : 0;
@@ -405,7 +432,7 @@ void mps_t::UpdateProperties(const dfloat T){
   ContactLineSlip();
 
   const dlong N = mesh.Nelements*mesh.Np;
-  propertiesKernel(N, densityScaling, harmonicDensity, propertyEps, rhoIn, rhoOut, muIn, muOut, o_phi, o_rho, o_mu, o_Hf, o_Gf);
+  propertiesKernel(N, densityScaling, harmonicDensity, o_propEps, rhoIn, rhoOut, muIn, muOut, o_phi, o_rho, o_mu, o_Hf, o_Gf);
 
   // mean density for GRAVITY MEAN DENSITY: (int rho) / |Omega| with the mass matrix weights
   if (gravityMeanDensity) {
