@@ -16,14 +16,17 @@ Boundary tags (ins/mps convention): 1 no-slip wall (floor, tank walls, cylinder)
 Hex vertex order: libParanumal (counterclockwise bottom face seen from +z, then top face).
 
 usage: genTankCylinderHex.py out.msh h [key=value ...]
-keys:  L=6 W=1.5 H=1.5 hw=1.5 hl=1 R=0.2 gap=1.3 a=0.35 nr=auto q=1 TOP=0
+keys:  L=6 W=1.5 H=1.5 hw=1.5 hl=1 R=0.2 gap=1.3 a=0.35 nr=auto q=1 TOP=0 hc=h
+       hc: cell size inside the square |x-xc|,|y-yc| <= a (the O-grid has 4 ceil(2a/hc) faces on the cylinder and
+       ceil((a-R)/hc) layers); its grid lines continue through the tank as strips of the tensor grid
 e.g.   genTankCylinderHex.py mrcyl_h10.msh 0.1
+       genTankCylinderHex.py mrcyl_h20c05.msh 0.2 hc=0.05
 """
 import sys, math
 import numpy as np
 
 out, h = sys.argv[1], float(sys.argv[2])
-P = dict(L=6.0, W=1.5, H=1.5, hw=1.5, hl=1.0, R=0.2, gap=1.3, a=0.35, nr=0, q=1.0, TOP=0)
+P = dict(L=6.0, W=1.5, H=1.5, hw=1.5, hl=1.0, R=0.2, gap=1.3, a=0.35, nr=0, q=1.0, TOP=0, hc=0.0)
 for kv in sys.argv[3:]:
     k, v = kv.split('=')
     P[k] = type(P[k])(float(v)) if k not in ('nr', 'TOP') else int(v)
@@ -33,20 +36,24 @@ assert a > R and xc - a > hw and xc + a < L and a < yc, 'square around the cylin
 topTag = 1 if P['TOP'] else 3
 
 
-def lines(br):
+hc = P['hc'] if P['hc'] > 0 else h
+
+
+def lines(br, sizes=None):
     pts = [br[0]]
-    for s, e in zip(br[:-1], br[1:]):
-        n = max(1, math.ceil((e - s) / h - 1e-9))
+    for k, (s, e) in enumerate(zip(br[:-1], br[1:])):
+        hh = sizes[k] if sizes else h
+        n = max(1, math.ceil((e - s) / hh - 1e-9))
         pts += [s + (e - s) * k / n for k in range(1, n + 1)]
     return np.array(pts)
 
 
-X = lines([0.0, hw, xc - a, xc + a, L])
-Y = lines([0.0, yc - a, yc + a, W])
+X = lines([0.0, hw, xc - a, xc + a, L], [h, h, hc, h])
+Y = lines([0.0, yc - a, yc + a, W], [h, hc, h])
 Z = lines([0.0, hl, H])
 assert np.sum((X > xc - a + 1e-12) & (X < xc + a - 1e-12)) == np.sum((Y > yc - a + 1e-12) & (Y < yc + a - 1e-12))
 ns = int(np.sum((X >= xc - a - 1e-12) & (X <= xc + a + 1e-12))) - 1        # cells along one side of the square
-nr = P['nr'] if P['nr'] > 0 else max(1, math.ceil((a - R) / h - 1e-9))
+nr = P['nr'] if P['nr'] > 0 else max(1, math.ceil((a - R) / hc - 1e-9))
 
 # ---- 2D nodes (shared via a coordinate key) and quads
 nodes, key = [], {}

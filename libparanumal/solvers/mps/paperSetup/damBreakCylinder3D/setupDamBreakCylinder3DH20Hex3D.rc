@@ -1,5 +1,5 @@
 # 3D dam break with a vertical cylinder (Marchandise & Remacle 2006, sec. 4.4), h = 0.2 m, N = 4, to t = 3 s.
-# mesh: python3 meshes/genTankCylinderHex.py meshes/mrcyl_h20.msh 0.2
+# mesh: python3 meshes/genTankCylinderHex.py meshes/mrcyl_h20c1t.msh 0.2 hc=0.1 TOP=1   (3136 hexes, closed top)
 # rho 1000/1, mu 1e-3/1e-5 Pa s (scaled by rho_w: 1/0.001, 1e-6/1e-8); level set wall slip OUTER (paper dam treatment)
 # curved hexes on the cylinder: MESH CYLINDER RADIUS/CENTER (GLL nodes warped onto the circle, libs/mesh/meshCurveCylinderHex3D.cpp)
 [FORMAT]
@@ -9,7 +9,7 @@
 data/mpsDamBreakCylinder3D.h
 
 [MESH FILE]
-meshes/mrcyl_h20.msh
+meshes/mrcyl_h20c1t.msh
 
 [MESH DIMENSION]
 3
