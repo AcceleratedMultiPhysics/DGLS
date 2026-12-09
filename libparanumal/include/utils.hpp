@@ -45,7 +45,11 @@ using properties_t = occa::json;
 using device_t = occa::device;
 using kernel_t = occa::kernel;
 using stream_t = occa::stream;
+#if OCCA_MAJOR_VERSION >= 2
+using memPool_t = occa::memoryPool;
+#else
 using memPool_t = occa::experimental::memoryPool;
+#endif
 
 //error codes
 #define LIBP_SUCCESS 0

@@ -284,6 +284,46 @@ extern template class memory<long long int>;
 extern template class memory<float>;
 extern template class memory<double>;
 
+namespace internal {
+
+/*Tag an occa::memory with the dtype of T, or with byte if T has no
+  registered OCCA dtype. The dtype lives in the shared buffer, so this
+  retags every view of it*/
+template<typename T>
+void setDtype(occa::memory m) {
+  if (m.isInitialized()) {
+    if (occa::dtype::get<T>() == occa::dtype::none) {
+      m.setDtype(occa::dtype::byte);
+    } else {
+      m.setDtype(occa::dtype::get<T>());
+    }
+  }
+}
+
+/*Convert a count of Ts into the units occa::memory copies take: bytes in
+  OCCA 1.x, entries of the buffer's dtype in OCCA >= 2.0. Another view of
+  the buffer may have retagged it, so retag it as T first*/
+template<typename T>
+ptrdiff_t occaCount(occa::memory m, const ptrdiff_t count) {
+#if OCCA_MAJOR_VERSION >= 2
+  setDtype<T>(m);
+  return count*static_cast<ptrdiff_t>(sizeof(T))/m.dtype().bytes();
+#else
+  return count*sizeof(T);
+#endif
+}
+
+/*Size of an occa::memory in bytes*/
+inline size_t occaBytes(const occa::memory &m) {
+#if OCCA_MAJOR_VERSION >= 2
+  return m.byte_size();
+#else
+  return m.size();
+#endif
+}
+
+} //namespace internal
+
 /*libp::deviceMemory is a wrapper around occa::memory*/
 template<typename T>
 class deviceMemory: public occa::memory {
@@ -327,7 +367,7 @@ class deviceMemory: public occa::memory {
   }
 
   size_t length() const {
-    return size()/sizeof(T);
+    return internal::occaBytes(*this)/sizeof(T);
   }
 
   T& operator[](const ptrdiff_t idx) {
@@ -335,6 +375,7 @@ class deviceMemory: public occa::memory {
   }
 
   deviceMemory<T> operator + (const ptrdiff_t offset) const {
+    internal::setDtype<T>(*this);
     if (isInitialized())
       return deviceMemory<T>(occa::memory::operator+(offset));
     else
@@ -342,6 +383,7 @@ class deviceMemory: public occa::memory {
   }
 
   deviceMemory<T>& operator += (const ptrdiff_t offset) {
+    internal::setDtype<T>(*this);
     *this = deviceMemory<T>(occa::memory::slice(offset));
     return *this;
   }
@@ -360,8 +402,8 @@ class deviceMemory: public occa::memory {
                static_cast<size_t>(cnt) > src.length());
 
     occa::memory::copyFrom(src.ptr(),
-                           cnt*sizeof(T),
-                           offset*sizeof(T),
+                           internal::occaCount<T>(*this, cnt),
+                           internal::occaCount<T>(*this, offset),
                            props);
   }
 
@@ -375,7 +417,7 @@ class deviceMemory: public occa::memory {
                length() > src.length());
 
     occa::memory::copyFrom(src.ptr(),
-                           length()*sizeof(T),
+                           internal::occaCount<T>(*this, length()),
                            0,
                            props);
   }
@@ -390,8 +432,8 @@ class deviceMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyFrom(src,
-                           cnt*sizeof(T),
-                           offset*sizeof(T),
+                           internal::occaCount<T>(*this, cnt),
+                           internal::occaCount<T>(*this, offset),
                            0,
                            props);
   }
@@ -402,7 +444,7 @@ class deviceMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyFrom(src,
-                           length()*sizeof(T),
+                           internal::occaCount<T>(*this, length()),
                            0,
                            0,
                            props);
@@ -422,8 +464,8 @@ class deviceMemory: public occa::memory {
                static_cast<size_t>(cnt) > dest.length());
 
     occa::memory::copyTo(dest.ptr(),
-                         cnt*sizeof(T),
-                         offset*sizeof(T),
+                         internal::occaCount<T>(*this, cnt),
+                         internal::occaCount<T>(*this, offset),
                          props);
   }
 
@@ -437,7 +479,7 @@ class deviceMemory: public occa::memory {
                length() > dest.length());
 
     occa::memory::copyTo(dest.ptr(),
-                         length()*sizeof(T),
+                         internal::occaCount<T>(*this, length()),
                          0,
                          props);
   }
@@ -452,9 +494,9 @@ class deviceMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyTo(dest,
-                         cnt*sizeof(T),
+                         internal::occaCount<T>(*this, cnt),
                          0,
-                         offset*sizeof(T),
+                         internal::occaCount<T>(*this, offset),
                          props);
   }
 
@@ -464,7 +506,7 @@ class deviceMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyTo(dest,
-                         length()*sizeof(T),
+                         internal::occaCount<T>(*this, length()),
                          0,
                          0,
                          props);
@@ -521,7 +563,7 @@ class pinnedMemory: public occa::memory {
   }
 
   size_t length() const {
-    return size()/sizeof(T);
+    return internal::occaBytes(*this)/sizeof(T);
   }
 
   T& operator[](const ptrdiff_t idx) {
@@ -529,6 +571,7 @@ class pinnedMemory: public occa::memory {
   }
 
   pinnedMemory<T> operator + (const ptrdiff_t offset) const {
+    internal::setDtype<T>(*this);
     if (isInitialized())
       return pinnedMemory<T>(occa::memory::operator+(offset));
     else
@@ -536,6 +579,7 @@ class pinnedMemory: public occa::memory {
   }
 
   pinnedMemory<T>& operator += (const ptrdiff_t offset) {
+    internal::setDtype<T>(*this);
     *this = pinnedMemory<T>(occa::memory::slice(offset));
     return *this;
   }
@@ -550,8 +594,8 @@ class pinnedMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyFrom(src,
-                           cnt*sizeof(T),
-                           offset*sizeof(T),
+                           internal::occaCount<T>(*this, cnt),
+                           internal::occaCount<T>(*this, offset),
                            props);
   }
 
@@ -561,7 +605,7 @@ class pinnedMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyFrom(src,
-                           length()*sizeof(T),
+                           internal::occaCount<T>(*this, length()),
                            0,
                            props);
   }
@@ -580,8 +624,8 @@ class pinnedMemory: public occa::memory {
                static_cast<size_t>(cnt) > src.length());
 
     occa::memory::copyFrom(src.ptr(),
-                           cnt*sizeof(T),
-                           offset*sizeof(T),
+                           internal::occaCount<T>(*this, cnt),
+                           internal::occaCount<T>(*this, offset),
                            props);
   }
 
@@ -595,7 +639,7 @@ class pinnedMemory: public occa::memory {
                length() > src.length());
 
     occa::memory::copyFrom(src.ptr(),
-                           length()*sizeof(T),
+                           internal::occaCount<T>(*this, length()),
                            0,
                            props);
   }
@@ -610,8 +654,8 @@ class pinnedMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyFrom(src,
-                           cnt*sizeof(T),
-                           offset*sizeof(T),
+                           internal::occaCount<T>(*this, cnt),
+                           internal::occaCount<T>(*this, offset),
                            0,
                            props);
   }
@@ -622,7 +666,7 @@ class pinnedMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyFrom(src,
-                           length()*sizeof(T),
+                           internal::occaCount<T>(*this, length()),
                            0,
                            0,
                            props);
@@ -638,8 +682,8 @@ class pinnedMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyFrom(src,
-                           cnt*sizeof(T),
-                           offset*sizeof(T),
+                           internal::occaCount<T>(*this, cnt),
+                           internal::occaCount<T>(*this, offset),
                            0,
                            props);
   }
@@ -650,7 +694,7 @@ class pinnedMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyFrom(src,
-                           length()*sizeof(T),
+                           internal::occaCount<T>(*this, length()),
                            0,
                            0,
                            props);
@@ -666,8 +710,8 @@ class pinnedMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyTo(dest,
-                         cnt*sizeof(T),
-                         offset*sizeof(T),
+                         internal::occaCount<T>(*this, cnt),
+                         internal::occaCount<T>(*this, offset),
                          props);
   }
 
@@ -677,7 +721,7 @@ class pinnedMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyTo(dest,
-                         length()*sizeof(T),
+                         internal::occaCount<T>(*this, length()),
                          0,
                          props);
   }
@@ -696,8 +740,8 @@ class pinnedMemory: public occa::memory {
                static_cast<size_t>(cnt) > dest.length());
 
     occa::memory::copyTo(dest.ptr(),
-                         cnt*sizeof(T),
-                         offset*sizeof(T),
+                         internal::occaCount<T>(*this, cnt),
+                         internal::occaCount<T>(*this, offset),
                          props);
   }
 
@@ -711,7 +755,7 @@ class pinnedMemory: public occa::memory {
                length() > dest.length());
 
     occa::memory::copyTo(dest.ptr(),
-                         length()*sizeof(T),
+                         internal::occaCount<T>(*this, length()),
                          0,
                          props);
   }
@@ -726,9 +770,9 @@ class pinnedMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyTo(dest,
-                         cnt*sizeof(T),
+                         internal::occaCount<T>(*this, cnt),
                          0,
-                         offset*sizeof(T),
+                         internal::occaCount<T>(*this, offset),
                          props);
   }
 
@@ -738,7 +782,7 @@ class pinnedMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyTo(dest,
-                         length()*sizeof(T),
+                         internal::occaCount<T>(*this, length()),
                          0,
                          0,
                          props);
@@ -754,9 +798,9 @@ class pinnedMemory: public occa::memory {
     if (cnt==0) return;
 
     occa::memory::copyTo(dest,
-                         cnt*sizeof(T),
+                         internal::occaCount<T>(*this, cnt),
                          0,
-                         offset*sizeof(T),
+                         internal::occaCount<T>(*this, offset),
                          props);
   }
 
@@ -766,7 +810,7 @@ class pinnedMemory: public occa::memory {
     if (length()==0) return;
 
     occa::memory::copyTo(dest,
-                         length()*sizeof(T),
+                         internal::occaCount<T>(*this, length()),
                          0,
                          0,
                          props);

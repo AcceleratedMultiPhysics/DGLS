@@ -91,7 +91,7 @@ namespace occa {
                                                   const bool usingOkl,
                                                   const occa::json &kernelProps) {
     const std::string hashDir = io::hashDir(filename, kernelHash);
-    std::string sourceFilename = hashDir + kc::sourceFile;
+    std::string sourceFilename = hashDir + kc::cachedSourceFilename(filename);
     const std::string binaryFilename = hashDir + kc::binaryFile;
 
     // Check if binary exists and is finished
@@ -107,6 +107,7 @@ namespace occa {
                    << "] in [" << binaryFilename << "]\n";
       }
 
+      modeKernel_t* k;
       if (usingOkl) {
         lang::sourceMetadata_t launcherMetadata = (
           lang::sourceMetadata_t::fromBuildFile(hashDir + kc::launcherBuildFile)
@@ -114,7 +115,7 @@ namespace occa {
         lang::sourceMetadata_t deviceMetadata = (
           lang::sourceMetadata_t::fromBuildFile(hashDir + kc::buildFile)
         );
-        return buildOKLKernelFromBinary(kernelHash,
+        k = buildOKLKernelFromBinary(kernelHash,
                                         hashDir,
                                         kernelName,
                                         sourceFilename,
@@ -123,10 +124,15 @@ namespace occa {
                                         deviceMetadata,
                                         kernelProps);
       } else {
-        return buildKernelFromBinary(binaryFilename,
+        k = buildKernelFromBinary(binaryFilename,
                                      kernelName,
                                      kernelProps);
       }
+      if (k) {
+        k->sourceFilename = filename;
+        k->binaryFilename = binaryFilename;
+      }
+      return k;
     }
 
     lang::sourceMetadata_t launcherMetadata, deviceMetadata;
@@ -134,12 +140,12 @@ namespace occa {
       // Cache raw origin
       sourceFilename = (
         io::cacheFile(filename,
-                      kc::cppRawSourceFile,
+                      kc::cachedRawSourceFilename(filename),
                       kernelHash,
                       assembleKernelHeader(kernelProps))
       );
 
-      const std::string outputFile = hashDir + kc::sourceFile;
+      const std::string outputFile = hashDir + kc::cachedSourceFilename(filename);
       const std::string launcherOutputFile = hashDir + kc::launcherSourceFile;
       bool valid = parseFile(sourceFilename,
                              outputFile,
@@ -174,7 +180,7 @@ namespace occa {
       // Cache in sourceFile to directly compile file
       sourceFilename = (
         io::cacheFile(filename,
-                      kc::sourceFile,
+                      kc::cachedSourceFilename(filename),
                       kernelHash,
                       assembleKernelHeader(kernelProps))
       );
@@ -200,6 +206,10 @@ namespace occa {
       }
     );
 
+    if (k) {
+      k->sourceFilename = filename;
+      k->binaryFilename = binaryFilename;
+    }
     return k;
   }
 

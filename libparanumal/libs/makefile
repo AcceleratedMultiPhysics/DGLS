@@ -246,7 +246,10 @@ silentUpdate-timeStepper:
 	@true
 
 ${OCCA_DIR}/lib/libocca.so:
-	${MAKE} -C ${OCCA_DIR}
+	cmake -S ${OCCA_SRC_DIR} -B ${OCCA_SRC_DIR}/build -DCMAKE_BUILD_TYPE=Release \
+	      -DCMAKE_INSTALL_PREFIX=${OCCA_DIR} ${LIBP_OCCA_CMAKE_FLAGS}
+	cmake --build ${OCCA_SRC_DIR}/build --parallel ${LIBP_OCCA_JOBS}
+	cmake --install ${OCCA_SRC_DIR}/build
 
 # rule for .cpp files
 core/%.o: core/%.cpp $(LIB_DEPS) ${OCCA_DIR}/lib/libocca.so
@@ -321,7 +324,7 @@ clean-kernels: clean
 	rm -rf ${LIBP_DIR}/.occa/
 
 realclean: clean
-	${MAKE} -C ${OCCA_DIR} clean
+	rm -rf ${OCCA_SRC_DIR}/build
 
 help:
 	$(info $(value LIB_HELP_MSG))

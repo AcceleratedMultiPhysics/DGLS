@@ -76,6 +76,22 @@ void platform_t::DeviceProperties(){
     Props["defines/" "dlong"]="long long int";
   }
 
+#if OCCA_MAJOR_VERSION >= 2
+  // OCCA >= 2.0 no longer includes <occa.hpp> or the C++ std headers (and so
+  // <cmath>) in host kernels by default; the kernels rely on them
+  if(device.mode()=="Serial" || device.mode()=="OpenMP") {
+    Props["kernel/include_occa"] = true;
+    Props["serial/include_std"] = true;
+  } else {
+    // The GPU modes also generate a host launcher, compiled as a serial
+    // kernel with the "launcher" sub-properties. Device functions are copied
+    // into it, and some use OCCA vector types (e.g. dfloat4 -> double4), so it
+    // needs the same headers / 'using namespace occa' as OCCA 1.x gave it
+    Props["launcher/kernel/include_occa"] = true;
+    Props["launcher/serial/include_std"] = true;
+  }
+#endif
+
   if(device.mode()=="Serial") {
     Props["compiler_flags"] += "-O3 ";
     Props["compiler_flags"] += "-g "; //debugging
@@ -108,6 +124,20 @@ void platform_t::DeviceProperties(){
     Props["compiler_flags"] += " -funsafe-math-optimizations ";
     Props["compiler_flags"] += " -ffast-math ";
     Props["defines/OCCA_USE_HIP"] = 1;
+  }
+
+  if(device.mode()=="dpcpp"){ // add backend compiler optimization for DPCPP (SYCL)
+    // these replace OCCA's default dpcpp flags, so -fsycl must be kept
+    Props["compiler_flags"] += " -O3 ";
+    Props["compiler_flags"] += " -fsycl ";
+    Props["compiler_flags"] += " -ffast-math ";
+    // OCCA's SYCL kernels include CL/sycl.hpp, which is deprecated in oneAPI
+    Props["compiler_flags"] += " -Wno-#warnings ";
+    Props["defines/OCCA_USE_DPCPP"] = 1;
+
+    // SYCL kernels get no <cmath>: no M_PI, and only the generic log10
+    Props["defines/M_PI"] = "3.14159265358979323846";
+    Props["defines/log10f"] = "log10";
   }
 }
 

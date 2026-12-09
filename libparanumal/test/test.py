@@ -73,7 +73,8 @@ if len(sys.argv)>1:
      device!="OpenMP" and \
      device!="CUDA"   and \
      device!="HIP"    and \
-     device!="OpenCL":
+     device!="OpenCL" and \
+     device!="DPCPP":
     exit("Invalid mode requested.")
 else:
   device="Serial"

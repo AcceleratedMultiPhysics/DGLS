@@ -16,6 +16,7 @@ namespace occa {
         parser_t(settings_),
         launcherParser(settings["launcher"]) {
         launcherParser.settings["okl/validate"] = false;
+        add_barriers = settings.get("okl/add_barriers", true);
       }
 
       //---[ Public ]-------------------
@@ -436,6 +437,10 @@ namespace occa {
         forStatement &newForSmnt = (forStatement&) forSmnt.clone();
         newKernelSmnt.set(newForSmnt);
 
+        if (newForSmnt.hasAttribute("simd_length")) {
+          newKernelSmnt.addAttribute(newForSmnt.attributes["simd_length"]);
+        }
+
         bool addLaunchBoundsAttribute{true};
         int kernelInnerDims[3] = {1,1,1};
         if (newForSmnt.hasAttribute("max_inner_dims")) {
@@ -622,7 +627,7 @@ namespace occa {
       }
 
       bool withLauncher::usesBarriers() {
-        return true;
+        return add_barriers;
       }
     }
   }

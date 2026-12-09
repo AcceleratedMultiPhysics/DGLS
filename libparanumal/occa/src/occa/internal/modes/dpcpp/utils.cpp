@@ -25,17 +25,17 @@ namespace occa
     void setCompiler(occa::json &dpcpp_properties) noexcept
     {
       std::string compiler;
-      if (env::var("OCCA_DPCPP_COMPILER").size())
-      {
+      if (env::var("OCCA_DPCPP_COMPILER").size()) {
         compiler = env::var("OCCA_DPCPP_COMPILER");
-      }
-      else if (dpcpp_properties.has("compiler"))
-      {
+      } else if (dpcpp_properties.has("compiler")){
         compiler = dpcpp_properties["compiler"].toString();
-      }
-      else
-      {
-        compiler = "dpcpp";
+      } else if (env::var("OCCA_CXX").size()) {
+        compiler = env::var("OCCA_CXX");
+      } else if (env::var("CXX").size()) {
+        compiler = env::var("CXX");
+      } else {
+        OCCA_FORCE_WARNING("OCCA_DPCPP_COMPILER is defaulting to clang++");
+        compiler = "clang++";
       }
       dpcpp_properties["compiler"] = compiler;
     }
@@ -50,6 +50,10 @@ namespace occa
       else if (env::var("OCCA_DPCPP_COMPILER_FLAGS").size())
       {
         compiler_flags = env::var("OCCA_DPCPP_COMPILER_FLAGS");
+      }
+      else
+      {
+        compiler_flags = "-O3 -fsycl";
       }
       dpcpp_properties["compiler_flags"] = compiler_flags;
     }
@@ -107,23 +111,18 @@ namespace occa
       return *dpcppTag;
     }
 
-    occa::device wrapDevice(::sycl::device device,
+    occa::device wrapDevice(::sycl::device sycl_device,
                             const occa::properties &props)
     {
       occa::properties allProps;
       allProps["mode"] = "dpcpp";
-      allProps["device_id"] = -1;
-      allProps["platform_id"] = -1;
       allProps["wrapped"] = true;
       allProps += props;
 
-      auto* wrapper{new dpcpp::device(allProps)};
+      auto* wrapper{new dpcpp::device(allProps, sycl_device)};
       wrapper->dontUseRefs();
 
-      wrapper->dpcppDevice = device;
-      wrapper->dpcppContext = ::sycl::context(device);
       wrapper->currentStream = wrapper->createStream(allProps["stream"]);
-
       return occa::device(wrapper);
     }
 

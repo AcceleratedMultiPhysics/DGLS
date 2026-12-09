@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <fcntl.h>
 
 #include <occa/defines.hpp>
 
@@ -14,6 +15,7 @@
 #  include <windows.h>
 #  include <string>
 #  include <algorithm> // std::replace
+#  include <io.h> // for _commit
 #endif
 
 #include <occa/utils/hash.hpp>
@@ -28,9 +30,6 @@
 namespace occa {
   // Kernel Caching
   namespace kc {
-    const std::string cppRawSourceFile   = "raw_source.cpp";
-    const std::string cRawSourceFile     = "raw_source.c";
-    const std::string sourceFile         = "source.cpp";
     const std::string launcherSourceFile = "launcher_source.cpp";
     const std::string buildFile          = "build.json";
     const std::string launcherBuildFile  = "launcher_build.json";
@@ -41,6 +40,16 @@ namespace occa {
     const std::string binaryFile         = "binary.dll";
     const std::string launcherBinaryFile = "launcher_binary.dll";
 #endif
+
+    std::string cachedRawSourceFilename(std::string filename, bool compilingCpp) {
+      const std::string basename = io::basename(filename, false);
+      const std::string extension = compilingCpp ? ".cpp" : ".c";
+      return basename + std::string(".raw_source") + extension;
+    }
+    std::string cachedSourceFilename(std::string filename) {
+      const std::string basename = io::basename(filename, false);
+      return basename + std::string(".source.cpp");
+    }
   }
 
   namespace io {
@@ -429,6 +438,27 @@ namespace occa {
       return contents;
     }
 
+    void sync(const std::string &filename) {
+      const std::string filedir(dirname(filename));
+      int fd;
+
+      fd = open(filename.c_str(), O_RDONLY);
+#if (OCCA_OS & (OCCA_LINUX_OS | OCCA_MACOS_OS))
+      fsync(fd);
+#else
+      _commit(fd);
+#endif
+      close(fd);
+
+      fd = open(filedir.c_str(), O_RDONLY);
+#if (OCCA_OS & (OCCA_LINUX_OS | OCCA_MACOS_OS))
+      fsync(fd);
+#else
+      _commit(fd);
+#endif
+      close(fd);
+    }
+
     void write(const std::string &filename,
                const std::string &content) {
       std::string expFilename = io::expandFilename(filename);
@@ -439,9 +469,8 @@ namespace occa {
                  fp != 0);
 
       fputs(content.c_str(), fp);
-
-      fsync(fileno(fp));
       fclose(fp);
+      io::sync(expFilename);
     }
 
     void stageFile(

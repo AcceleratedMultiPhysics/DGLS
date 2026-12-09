@@ -36,6 +36,8 @@ namespace occa {
 
       metalDevice = api::metal::getDevice(deviceID);
       metalCommandQueue = metalDevice.createCommandQueue();
+
+      arch = metalDevice.getName();
     }
 
     device::~device() {
@@ -181,6 +183,7 @@ namespace occa {
               io::stdout << "Output:\n\n" << commandOutput << "\n";
           }
 
+          io::sync(tempFilename);
           return true;
         }
       );
@@ -312,5 +315,9 @@ namespace occa {
       return metalDevice.getMemorySize();
     }
     //==================================
+
+    void* device::unwrap() {
+      return static_cast<void*>(&metalDevice);
+    }
   }
 }

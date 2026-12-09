@@ -10,6 +10,7 @@ namespace occa {
   class modeDevice_t {
    public:
     std::string mode;
+    std::string arch;
     occa::json properties;
     bool needsLauncherKernel;
 
@@ -20,7 +21,6 @@ namespace occa {
     gc::ring_t<modeStreamTag_t> streamTagRing;
 
     stream currentStream;
-    std::vector<modeStream_t*> streams;
 
     udim_t bytesAllocated;
     udim_t maxBytesAllocated;
@@ -122,6 +122,8 @@ namespace occa {
 
     virtual udim_t memorySize() const = 0;
     //  |===============================
+
+    virtual void* unwrap() = 0;
     //==================================
   };
 }

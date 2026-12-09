@@ -37,8 +37,15 @@ export LIBP_TEST_DIR=${LIBP_DIR}/test
 export LIBP_BLAS_DIR?=/usr/lib/x86_64-linux-gnu/openblas-serial
 export LIBP_BLAS_LIB=-L${LIBP_BLAS_DIR} -lopenblas
 
-#include OCCA
-export OCCA_DIR=${LIBP_DIR}/occa
+#include OCCA (>= 2.0). By default it is built from the occa submodule with
+#CMake and installed into occa/build/install. Point OCCA_DIR at an existing
+#OCCA install to use that instead. Extra CMake flags for the submodule build
+#(e.g. -DOCCA_ENABLE_HIP=OFF) can be passed with LIBP_OCCA_CMAKE_FLAGS.
+#LIBP_OCCA_JOBS sets the number of parallel compile jobs for the OCCA build.
+export OCCA_SRC_DIR=${LIBP_DIR}/occa
+export OCCA_DIR?=${OCCA_SRC_DIR}/build/install
+export LIBP_OCCA_CMAKE_FLAGS?=
+export LIBP_OCCA_JOBS?=4
 
 #compilers to use for C/C++
 export LIBP_CC = mpicc
