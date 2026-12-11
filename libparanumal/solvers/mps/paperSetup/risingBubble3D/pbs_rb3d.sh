@@ -47,6 +47,8 @@ if [ "${CONTINUE:-0}" = 1 ] && [ -f ${OUT}_chk_0.chk ]; then
   setv "RESTART LEVEL SET" "FILE"
 fi
 echo "=== job ${PBS_JOBID}: ${RUN}, ${NRANKS} ranks on ${NNODES} node(s), $(date)" >> ${OUT}.log
-/usr/bin/time -f "%e s" -a -o ${OUT}.time \
-  mpiexec -n ${NRANKS} --ppn ${PPN} --depth 8 --cpu-bind depth stdbuf -oL ./mpsMain ${RUN} >> ${OUT}.log 2>&1
-echo "exit $? ($(tail -1 ${OUT}.time))"
+T0=${SECONDS}   # wall time with the bash timer (no /usr/bin/time on the Polaris compute nodes)
+mpiexec -n ${NRANKS} --ppn ${PPN} --depth 8 --cpu-bind depth stdbuf -oL ./mpsMain ${RUN} >> ${OUT}.log 2>&1
+RC=$?
+echo "$((SECONDS-T0)) s" >> ${OUT}.time
+echo "exit ${RC} ($((SECONDS-T0)) s)"

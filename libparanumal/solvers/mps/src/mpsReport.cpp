@@ -211,6 +211,9 @@ void mps_t::Report(dfloat time, int tstep){
     const dfloat ga[3] = {std::fabs(gravX), std::fabs(gravY), std::fabs(gravZ)};
     const int gidx = (ga[0] >= ga[1] && ga[0] >= ga[2]) ? 0 : ((ga[1] >= ga[2] || NVfields < 3) ? 1 : 2);
     dfloat exmin=1e30, exmax=-1e30, eymin=1e30, eymax=-1e30, ezmin=1e30, ezmax=-1e30;
+    // location of max|u| (env MPS_MAXULOC, diagnostic): overall and in the dense phase (rho > rhoMax/2)
+    dlong idMax = 0, idMaxDense = 0; dfloat umaxDense = 0, rhoMaxLoc = 0;
+    for (dlong n=0;n<N;++n) rhoMaxLoc = std::max(rhoMaxLoc, hrho[n]);
     for (dlong e=0;e<mesh.Nelements;++e)
       for (int n=0;n<mesh.Np;++n) {
         const dlong id = e*mesh.Np+n;
@@ -218,6 +221,8 @@ void mps_t::Report(dfloat time, int tstep){
         dfloat u2 = 0.0;
         for (int fld=0;fld<NVfields;++fld) { const dfloat uf = hu[e*mesh.Np*NVfields+fld*mesh.Np+n]; u2 += uf*uf; }
         const dfloat w = mesh.wJ[id];
+        if (sqrt(u2) > umax) idMax = id;
+        if (hrho[id] > 0.5*rhoMaxLoc && sqrt(u2) > umaxDense) { umaxDense = sqrt(u2); idMaxDense = id; }
         umax = std::max(umax, (dfloat)sqrt(u2));
         ke += 0.5*w*hrho[id]*u2;
         Hint += w*hH[id]; yH += w*hH[id]*hy[id]; vH += w*hH[id]*v;
@@ -236,6 +241,18 @@ void mps_t::Report(dfloat time, int tstep){
         if (hH[id] > 0.999) { pin += w*hp[id]; win += w; }
         if (hH[id] < 0.001) { pout += w*hp[id]; wout += w; }
       }
+    if (getenv("MPS_MAXULOC") && mesh.size==1) {
+      memory<dfloat> hphi(N); o_phi.copyTo(hphi, N);
+      for (int q=0;q<2;++q) {
+        const dlong id = q ? idMaxDense : idMax;
+        const dlong e = id/mesh.Np, n = id%mesh.Np;
+        dfloat uu[3] = {0,0,0};
+        for (int fld=0;fld<NVfields;++fld) uu[fld] = hu[e*mesh.Np*NVfields+fld*mesh.Np+n];
+        printf("%10.5f (%6d): maxuloc %s |u| %.3e u (%.3e %.3e %.3e) at x %.4f y %.4f z %.4f phi %+.4f rho %.4g elem %lld\n",
+               time, tstep, q ? "dense" : "all  ", sqrt(uu[0]*uu[0]+uu[1]*uu[1]+uu[2]*uu[2]), uu[0], uu[1], uu[2],
+               mesh.x[id], hy[id], is3D ? mesh.z[id] : 0.0, hphi[id], hrho[id], (long long)e);
+      }
+    }
     comm.Allreduce(umax, Comm::Max);
     comm.Allreduce(ke, Comm::Sum);
     comm.Allreduce(pin, Comm::Sum);  comm.Allreduce(win, Comm::Sum);
@@ -324,7 +341,9 @@ void mps_t::Report(dfloat time, int tstep){
   int fileStride = 1;
   settings.getSetting("OUTPUT FILE STRIDE", fileStride);
   const bool writeFiles = (NreportCalls++ % std::max(1, fileStride) == 0);
-  if (settings.compareSetting("OUTPUT TO FILE","TRUE") && writeFiles) {
+  // env MPS_OUTPUT_START (diagnostic): no field files before this time
+  const bool afterStart = !getenv("MPS_OUTPUT_START") || time >= atof(getenv("MPS_OUTPUT_START")) - 1e-9;
+  if (settings.compareSetting("OUTPUT TO FILE","TRUE") && writeFiles && afterStart) {
 
     // copy data back to host
     o_phi.copyTo(phi);

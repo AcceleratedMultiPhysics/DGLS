@@ -245,6 +245,10 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   flowSettings.changeSetting("OUTPUT TO FILE", "FALSE");
   if (mesh.rank==0) flowSettings.report();
 
+  // Navier slip: the elliptic IPDG operators of the velocity get the Robin term (1/l) on faces of type 3
+  settings.getSetting("WALL SLIP LENGTH", wallSlipLength);
+  if (wallSlipLength > 0.0) mesh.props["defines/p_ellipticRobin"] = 1.0/wallSlipLength;
+
   flow.Setup(platform, mesh, flowSettings);
 
   // variable coefficient pressure operator on the ins pressure space
@@ -340,6 +344,9 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   surfaceForceKernel = platform.buildKernel(fileName, "mpsSurfaceForce", kernelInfo);
   surfaceForceSubcellKernel = platform.buildKernel(fileName, "mpsSurfaceForceSubcell" + suffix, kernelInfo);
   filterKernel       = platform.buildKernel(fileName, "mpsFilter" + suffix, kernelInfo);
+  wallStrongNoSlip   = settings.compareSetting("WALL STRONG NO SLIP", "TRUE") ? 1 : 0;
+  if (wallStrongNoSlip)
+    wallNoSlipKernel = platform.buildKernel(fileName, "mpsWallNoSlip", kernelInfo);
 
   // 1D modal filter F = V diag(sigma) V^{-1}, top mode(s) above kc = N-1 attenuated by alpha
   {
@@ -382,6 +389,27 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
     o_EToBu0 = platform.malloc<int>(flow.uSolver.EToB);
     o_EToBv0 = platform.malloc<int>(flow.vSolver.EToB);
     if (mesh.dim==3) o_EToBw0 = platform.malloc<int>(flow.wSolver.EToB);
+  }
+
+  // Navier slip at walls (WALL SLIP LENGTH): tangential velocity components of wall faces become Robin faces
+  if (wallSlipLength > 0.0) {
+    LIBP_ABORT("mps: WALL SLIP LENGTH needs IPDG velocity", flow.vDisc_c0);
+    LIBP_ABORT("mps: WALL SLIP LENGTH and CONTACT LINE SLIP WIDTH cannot be combined", contactLineSlipWidth > 0.0);
+    LIBP_ABORT("mps: WALL SLIP LENGTH is implemented for quadrilaterals and hexahedra only (Robin term in ellipticAxIpdgQuad2D/Hex3D)",
+               mesh.elementType!=Mesh::QUADRILATERALS && mesh.elementType!=Mesh::HEXAHEDRA);
+    wallSlipWidth = -1.0;
+    if (settings.compareSetting("WALL SLIP REGION", "CONTACT")) {
+      settings.getSetting("WALL SLIP CONTACT WIDTH", wallSlipWidth);
+      wallSlipWidth *= propertyEps;
+    }
+    wallNavierKernel = platform.buildKernel(std::string(DMPS "/okl/") + "mpsWallNavier.okl", "mpsWallNavier", kernelInfo);
+    // local viscosity in the Navier stress: correction of the explicit viscous remainder
+    if (explicitViscous)
+      wallNavierStressKernel = platform.buildKernel(std::string(DMPS "/okl/") + "mpsWallNavier.okl", "mpsWallNavierStress", kernelInfo);
+    o_EToBnav0 = platform.malloc<int>(mesh.EToB);
+    WallNavierSlip();
+    if (mesh.rank==0) printf("mps: Navier slip at walls, slip length %g, %s\n", wallSlipLength,
+                             wallSlipWidth < 0.0 ? "all wall faces" : "wall faces near contact lines");
   }
 
   // subcycling: the ins subcycle advection kernels (advecting velocity Ue, advected field U)
@@ -427,9 +455,21 @@ void mps_t::ContactLineSlip(){
                           mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB);
 }
 
+// Navier slip: Robin type for the tangential velocity components of wall faces (all, or near contact lines)
+void mps_t::WallNavierSlip(){
+  if (wallSlipLength <= 0.0) return;
+  if (mesh.dim==3)
+    wallNavierKernel(mesh.Nelements, wallSlipWidth, o_EToBnav0, mesh.o_vmapM, mesh.o_sgeo, o_phi,
+                     mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB, flow.wSolver.o_EToB);
+  else
+    wallNavierKernel(mesh.Nelements, wallSlipWidth, o_EToBnav0, mesh.o_vmapM, mesh.o_sgeo, o_phi,
+                     mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB);
+}
+
 void mps_t::UpdateProperties(const dfloat T){
 
   ContactLineSlip();
+  if (wallSlipWidth >= 0.0) WallNavierSlip();   // the contact line region moves
 
   const dlong N = mesh.Nelements*mesh.Np;
   propertiesKernel(N, densityScaling, harmonicDensity, o_propEps, rhoIn, rhoOut, muIn, muOut, o_phi, o_rho, o_mu, o_Hf, o_Gf);
@@ -494,6 +534,9 @@ void mps_t::ViscousRemainder(deviceMemory<dfloat>& o_Uin, deviceMemory<dfloat>& 
   s8TraceHalo.Exchange(o_S8, 1);
   viscousDivKernel(mesh.Nelements, mesh.o_vgeo, mesh.o_sgeo, mesh.o_D,
                    mesh.o_vmapP, mesh.o_EToB, nu0, o_rho, o_gradMu, o_S8, o_Vout);
+  if (wallSlipLength > 0.0 && wallNavierStressKernel.isInitialized())
+    wallNavierStressKernel(mesh.Nelements, (dfloat)(1.0/wallSlipLength), nu0, o_EToBnav0, mesh.o_EToB,
+                           mesh.o_sgeo, o_rho, o_mu, o_S8, o_Uin, o_Vout);
 }
 
 // One step of the JCP 2019 splitting (eq. 17) with variable density, Dodd & Ferrante
@@ -522,6 +565,50 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   const dfloat *a = extA[order-1];
   const dfloat *b = bdfB[order-1];
   const dfloat T = time + _dt;
+
+  // wall audit (env MPS_WALLAUDIT = step interval, diagnostic only): tangential wall-node contributions of each
+  // explicit and split stage, max over wall face nodes in the dense phase (phi < 0), as velocity increments
+  static const int auditEvery = getenv("MPS_WALLAUDIT") ? atoi(getenv("MPS_WALLAUDIT")) : 0;
+  const bool audit = auditEvery > 0 && (flowStep % auditEvery == 0) && mesh.size==1;
+  std::vector<dlong> aNode; std::vector<int> aComp;
+  std::string aLine;
+  if (audit) {
+    memory<dfloat> ph(mesh.Nelements*mesh.Np);
+    o_phi.copyTo(ph, mesh.Nelements*mesh.Np);
+    for (dlong e=0;e<mesh.Nelements;++e)
+      for (int f=0;f<mesh.Nfaces;++f) {
+        const int bc = mesh.EToB[e*mesh.Nfaces+f];
+        if (bc!=1 && bc!=4 && bc!=5) continue;
+        for (int n=0;n<mesh.Nfp;++n) {
+          const dlong sk = (e*mesh.Nfaces+f)*mesh.Nfp+n;
+          const dlong id = mesh.vmapM[sk];
+          if (ph[id] >= 0.0) continue;
+          const dfloat nx = mesh.sgeo[sk*mesh.Nsgeo+mesh.NXID], ny = mesh.sgeo[sk*mesh.Nsgeo+mesh.NYID];
+          aNode.push_back(id); aComp.push_back(std::abs(ny) >= std::abs(nx) ? 0 : 1);
+        }
+      }
+  }
+  // max |scale*V_t| (V velocity-shaped, element-major), optionally times 1/rho (irho) or minus o_Ref
+  auto auditMax = [&](const char* tag, deviceMemory<dfloat>& o_V, dfloat scale, bool irho, deviceMemory<dfloat>* o_Ref) {
+    if (!audit) return;
+    const dlong NV = NVfields*mesh.Nelements*mesh.Np;
+    memory<dfloat> V(NV), R(o_Ref ? NV : 1), r(irho ? mesh.Nelements*mesh.Np : 1);
+    o_V.copyTo(V, NV);
+    if (o_Ref) o_Ref->copyTo(R, NV);
+    if (irho)  o_rho.copyTo(r, mesh.Nelements*mesh.Np);
+    dfloat m = 0;
+    for (size_t q=0;q<aNode.size();++q) {
+      const dlong e = aNode[q]/mesh.Np, n = aNode[q]%mesh.Np;
+      const dlong id = e*mesh.Np*NVfields + aComp[q]*mesh.Np + n;
+      dfloat v = V[id] - (o_Ref ? R[id] : 0.0);
+      if (irho) v /= r[aNode[q]];
+      m = std::max(m, std::abs(scale*v));
+    }
+    char buf[64]; snprintf(buf, sizeof(buf), " %s %.3e", tag, m); aLine += buf;
+  };
+  // copy of a velocity-shaped field before a stage
+  deviceMemory<dfloat> o_aPrev;
+  if (audit) o_aPrev = platform.reserve<dfloat>(NVfields*Ntot);
 
   // history slices: U^{n-i} and F(U^{n-i})
   deviceMemory<dfloat> U0 = o_Uhist + ((flowShift+0)%3)*NU;
@@ -559,6 +646,13 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
   const dfloat sRho0 = pressureIncremental ? 0.0 : 1.0/rho0;
   const dfloat gamma = b[0]/_dt;
+  if (audit) {
+    auditMax("Utilde", o_Utilde, 1.0, false, nullptr);
+    if (advectionSubcycles == 0) auditMax("adv", N0, (dfloat)(1.0/gamma), false, nullptr);
+    auditMax("visc", o_Visc, (dfloat)(1.0/gamma), false, nullptr);
+    flow.Gradient(1.0, o_pTilde, 0.0, o_GP, T);
+    auditMax("gradp/rho", o_GP, (dfloat)(1.0/gamma), true, nullptr);
+  }
   const dfloat c = 1.0/(gamma*rho0);
   const int maxPasses = (pressureIncremental && !pressureVariable) ? pressureIterations : 1;
 
@@ -579,6 +673,9 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     NiterU = flow.NiterU; NiterV = flow.NiterV; if (mesh.dim==3) NiterW = flow.NiterW;
     // implicit variable viscosity: correct U* from the explicit V(u~) to V(U*)
     if (viscousImplicit) ImplicitViscousSolve(o_Ustar, gamma, T);
+    // strong no-slip: U* = 0 at the wall face nodes
+    if (wallStrongNoSlip) wallNoSlipKernel(mesh.Nelements, mesh.o_EToB, mesh.o_vmapM, o_Ustar);
+    if (audit && pass==0) { auditMax("U*", o_Ustar, 1.0, false, nullptr); o_aPrev.copyFrom(o_Ustar, NU); }
 
     // constant coefficient pressure (increment) solve: -Lap p = -(gamma rho0) div U*
     flow.Divergence(-1.0, o_Ustar, 0.0, o_rhsP, T);
@@ -616,6 +713,7 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     }
   }
 
+
   // projection (done above for the variable coefficient pressure)
   if (!pressureVariable) {
     flow.Gradient(-c, o_Pnew, 1.0, o_Ustar, T);
@@ -623,15 +721,26 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
       flow.Gradient( c, o_pTilde, 1.0, o_Ustar, T);
   }
 
+  if (audit) { auditMax("dproj", o_Ustar, 1.0, false, &o_aPrev); o_aPrev.copyFrom(o_Ustar, NU); }
+
   // under-relaxed pressure update p = p~ + theta (p - p~); the velocity keeps the full projection
   if (pressureIncremental && pressureRelaxation != 1.0)
     combine3Kernel(Ntot, pressureRelaxation, o_Pnew, 1.0 - pressureRelaxation, o_pTilde, 0.0, o_pTilde, o_Pnew);
 
-  // divergence and continuity penalty of the projected velocity (ins option, off by default)
+  // divergence and continuity penalty of the projected velocity (ins option; on by default with IPDG velocity)
   flow.PenaltyStep(o_Ustar, _dt);
+  if (audit) { auditMax("dpen", o_Ustar, 1.0, false, &o_aPrev); o_aPrev.copyFrom(o_Ustar, NU); }
 
   // modal filter of the new velocity (spectral-vanishing-viscosity-like stabilization)
   if (filterStrength > 0.0) filterKernel(mesh.Nelements, o_filter1D, o_Ustar);
+  if (audit) {
+    auditMax("dfilt", o_Ustar, 1.0, false, &o_aPrev);
+    auditMax("Unew", o_Ustar, 1.0, false, nullptr);
+    printf("wallaudit t %.5f nodes %d%s\n", T, (int)aNode.size(), aLine.c_str());
+  }
+
+  // strong no-slip on U^{n+1}: the projection adds a tangential gradient at the walls
+  if (wallStrongNoSlip) wallNoSlipKernel(mesh.Nelements, mesh.o_EToB, mesh.o_vmapM, o_Ustar);
 
   // rotate histories: U^{n+1} goes to the slot of U^{n-2}
   U2.copyFrom(o_Ustar, NU);

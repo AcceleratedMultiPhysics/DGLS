@@ -79,6 +79,11 @@ void surfaceTerms(const int emap,
                              ny*(gradqP.y+gradqM.y) +
                              nz*(gradqP.z+gradqM.z) +
                              tau*hinv*dq);
+#ifdef p_ellipticRobin
+  // Robin face (type 3): homogeneous Neumann above plus the boundary mass term (1/l) int q v ds of dq/dn = -q/l
+  // (Navier slip with slip length l for a tangential velocity component, p_ellipticRobin = 1/l)
+  if (bc==3) s_Aq[m][j][i] += WsJ*((dfloat)p_ellipticRobin)*gradqM.w;
+#endif
 }
 
 // (grad phi, grad q) + ([phi], n.{grad q}) + ({grad phi}, n[u]) + (tau[phi],[u])

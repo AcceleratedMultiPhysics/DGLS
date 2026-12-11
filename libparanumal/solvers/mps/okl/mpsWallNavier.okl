@@ -1,0 +1,196 @@
+/*
+Navier slip on no-slip walls (WALL SLIP LENGTH l > 0, IPDG velocity): on a wall face (original flag 1) the velocity
+component normal to the face stays Dirichlet (elliptic type 1, u.n = 0 imposed weakly) and the tangential components
+get the Robin type 3, du_t/dn = -u_t/l, whose boundary term (1/l) int u_t v ds is added by the elliptic IPDG operator
+(p_ellipticRobin = 1/l). The mesh flag of an active face becomes the slip flag of its normal direction (4: x, 5: y,
+6: z), so that the other operators (advection, divergence, projection, penalty) see a wall with u.n = 0 and a free
+tangential velocity, as for the local contact line slip; the Helmholtz solve then differs from free slip only by the
+Robin friction. Region: width < 0 all wall faces; otherwise only wall faces with min |phi| < width (near contact
+lines), the others keep plain no-slip (flag 1). Box-aligned walls: the dominant normal direction decides.
+*/
+#if p_dim==2
+@kernel void mpsWallNavier(const dlong Nelements,
+                           const dfloat width,
+                           @restrict const int    *EToB0,
+                           @restrict const dlong  *vmapM,
+                           @restrict const dfloat *sgeo,
+                           @restrict const dfloat *phi,
+                           @restrict int *EToB,
+                           @restrict int *EToBu,
+                           @restrict int *EToBv){
+  for(dlong ef=0; ef<Nelements*p_Nfaces; ++ef; @tile(64, @outer, @inner)){
+    if (EToB0[ef]==1) {
+      int on = 1;
+      if (width >= 0.0) {
+        dfloat pmin = 1e30;
+        for (int n=0;n<p_Nfp;++n) { const dfloat p = fabs(phi[vmapM[ef*p_Nfp+n]]); pmin = (p < pmin) ? p : pmin; }
+        on = (pmin < width) ? 1 : 0;
+      }
+      const dlong sk = ef*p_Nfp + p_Nfp/2;
+      const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID], ny = sgeo[sk*p_Nsgeo+p_NYID];
+      const int ynormal = (fabs(ny) >= fabs(nx));
+      EToB[ef]  = on ? (ynormal ? 5 : 4) : 1;
+      EToBu[ef] = (on && ynormal)  ? 3 : 1;
+      EToBv[ef] = (on && !ynormal) ? 3 : 1;
+    }
+  }
+}
+#endif
+
+#if p_dim==3
+@kernel void mpsWallNavier(const dlong Nelements,
+                           const dfloat width,
+                           @restrict const int    *EToB0,
+                           @restrict const dlong  *vmapM,
+                           @restrict const dfloat *sgeo,
+                           @restrict const dfloat *phi,
+                           @restrict int *EToB,
+                           @restrict int *EToBu,
+                           @restrict int *EToBv,
+                           @restrict int *EToBw){
+  for(dlong ef=0; ef<Nelements*p_Nfaces; ++ef; @tile(64, @outer, @inner)){
+    if (EToB0[ef]==1) {
+      int on = 1;
+      if (width >= 0.0) {
+        dfloat pmin = 1e30;
+        for (int n=0;n<p_Nfp;++n) { const dfloat p = fabs(phi[vmapM[ef*p_Nfp+n]]); pmin = (p < pmin) ? p : pmin; }
+        on = (pmin < width) ? 1 : 0;
+      }
+      const dlong sk = ef*p_Nfp + p_Nfp/2;
+      const dfloat nx = fabs(sgeo[sk*p_Nsgeo+p_NXID]), ny = fabs(sgeo[sk*p_Nsgeo+p_NYID]), nz = fabs(sgeo[sk*p_Nsgeo+p_NZID]);
+      const int d = (nx >= ny && nx >= nz) ? 0 : ((ny >= nz) ? 1 : 2);   // normal direction
+      EToB[ef]  = on ? 4 + d : 1;
+      EToBu[ef] = (on && d!=0) ? 3 : 1;
+      EToBv[ef] = (on && d!=1) ? 3 : 1;
+      EToBw[ef] = (on && d!=2) ? 3 : 1;
+    }
+  }
+}
+#endif
+
+/*
+Wall stress of the Navier condition in the explicit viscous remainder (2D quads). The Helmholtz solve carries the
+constant nu0 = max(mu/rho), so its Robin term is the stress nu0 u_t/l in both phases. The physical condition is
+mu du_t/dn = -mu u_t/l, i.e. (1/rho) mu du_t/dn = -(mu/rho) u_t/l. The remainder V = (1/rho) div(mu grad u) - nu0 Lap u
+(strong form, interior trace on boundary faces) is corrected on the active Navier faces by lifting the difference
+between the prescribed and the interior normal flux of the tangential component:
+  V_t += lift [ (1/rho)(-mu u_t/l - n.(mu grad u_t)) - nu0 (-u_t/l - n.grad u_t) ],
+so that implicit + remainder give the Navier stress with the local viscosity, (mu/rho) u_t/l.
+Active faces: original flag 1 (EToB0) and current slip flag 4 (x normal: tangential v) or 5 (y normal: tangential u).
+S = [mu ux, mu uy, mu vx, mu vy, ux, uy, vx, vy] from mpsViscousGrad; U the velocity the remainder is evaluated at.
+*/
+#if p_dim==2
+@kernel void mpsWallNavierStress(const dlong Nelements,
+                                 const dfloat invL,
+                                 const dfloat nu0,
+                                 @restrict const int    *EToB0,
+                                 @restrict const int    *EToB,
+                                 @restrict const dfloat *sgeo,
+                                 @restrict const dfloat *rho,
+                                 @restrict const dfloat *mu,
+                                 @restrict const dfloat *S,
+                                 @restrict const dfloat *U,
+                                 @restrict dfloat *V){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    for(int j=0;j<p_Nq;++j;@inner(1)){
+      for(int i=0;i<p_Nq;++i;@inner(0)){
+        const int n = j*p_Nq + i;
+        dfloat dVx = 0, dVy = 0;
+        for (int f=0;f<p_Nfaces;++f) {
+          int fn = -1;
+          if (f==0 && j==0)      fn = i;
+          if (f==1 && i==p_Nq-1) fn = j;
+          if (f==2 && j==p_Nq-1) fn = i;
+          if (f==3 && i==0)      fn = j;
+          if (fn < 0) continue;
+          const int bc = EToB[f+p_Nfaces*e];
+          if (EToB0[f+p_Nfaces*e]!=1 || (bc!=4 && bc!=5)) continue;
+
+          const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+          const dfloat nx = sgeo[sk*p_Nsgeo+p_NXID];
+          const dfloat ny = sgeo[sk*p_Nsgeo+p_NYID];
+          const dfloat sc = sgeo[sk*p_Nsgeo+p_WIJID]*sgeo[sk*p_Nsgeo+p_SJID];
+          const dfloat m  = mu[e*p_Np + n];
+          const dfloat ir = 1.0/rho[e*p_Np + n];
+          const dlong sb = e*p_Np*8 + n;
+          // tangential component c: u (k=0) on y-normal faces (flag 5), v (k=1) on x-normal faces (flag 4)
+          const int k = (bc==5) ? 0 : 1;
+          const dfloat ut  = U[e*p_Np*p_NVfields + k*p_Np + n];
+          const dfloat qmu = nx*S[sb + (2*k+0)*p_Np] + ny*S[sb + (2*k+1)*p_Np];
+          const dfloat q0  = nx*S[sb + (4+2*k+0)*p_Np] + ny*S[sb + (4+2*k+1)*p_Np];
+          const dfloat d = sc*( ir*(-m*ut*invL - qmu) - nu0*(-ut*invL - q0) );
+          if (k==0) dVx += d; else dVy += d;
+        }
+        const dlong id = e*p_Np*p_NVfields + n;
+        V[id + 0*p_Np] += dVx;
+        V[id + 1*p_Np] += dVy;
+      }
+    }
+  }
+}
+#endif
+
+#if p_dim==3
+// 3D hexahedra (see the 2D kernel): flag 4+d (d = normal direction), tangential components c != d.
+// S = [mu du_c/dx_d (c*3+d), du_c/dx_d (9+c*3+d)] from mpsViscousGradHex3D.
+int mpsNavierFaceNodeHex(const int f, const int i, const int j, const int k){
+  if (f==0 && k==0)      return j*p_Nq + i;
+  if (f==1 && j==0)      return k*p_Nq + i;
+  if (f==2 && i==p_Nq-1) return k*p_Nq + j;
+  if (f==3 && j==p_Nq-1) return k*p_Nq + i;
+  if (f==4 && i==0)      return k*p_Nq + j;
+  if (f==5 && k==p_Nq-1) return j*p_Nq + i;
+  return -1;
+}
+
+@kernel void mpsWallNavierStress(const dlong Nelements,
+                                 const dfloat invL,
+                                 const dfloat nu0,
+                                 @restrict const int    *EToB0,
+                                 @restrict const int    *EToB,
+                                 @restrict const dfloat *sgeo,
+                                 @restrict const dfloat *rho,
+                                 @restrict const dfloat *mu,
+                                 @restrict const dfloat *S,
+                                 @restrict const dfloat *U,
+                                 @restrict dfloat *V){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    for(int k=0;k<p_Nq;++k;@inner(2)){
+      for(int j=0;j<p_Nq;++j;@inner(1)){
+        for(int i=0;i<p_Nq;++i;@inner(0)){
+          const int n = k*p_Nq*p_Nq + j*p_Nq + i;
+          dfloat dV[3] = {0, 0, 0};
+          for (int f=0;f<p_Nfaces;++f) {
+            const int fn = mpsNavierFaceNodeHex(f, i, j, k);
+            if (fn < 0) continue;
+            const int bc = EToB[f+p_Nfaces*e];
+            if (EToB0[f+p_Nfaces*e]!=1 || bc<4 || bc>6) continue;
+            const int dn = bc - 4;
+
+            const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+            const dfloat nn[3] = {sgeo[sk*p_Nsgeo+p_NXID], sgeo[sk*p_Nsgeo+p_NYID], sgeo[sk*p_Nsgeo+p_NZID]};
+            const dfloat sc = sgeo[sk*p_Nsgeo+p_WIJID]*sgeo[sk*p_Nsgeo+p_SJID];
+            const dfloat m  = mu[e*p_Np + n];
+            const dfloat ir = 1.0/rho[e*p_Np + n];
+            const dlong sb = e*p_Np*18 + n;
+            for (int c=0;c<3;++c) {
+              if (c==dn) continue;
+              const dfloat ut = U[e*p_Np*p_NVfields + c*p_Np + n];
+              dfloat qmu = 0, q0 = 0;
+              for (int d=0;d<3;++d) {
+                qmu += nn[d]*S[sb + (c*3+d)*p_Np];
+                q0  += nn[d]*S[sb + (9+c*3+d)*p_Np];
+              }
+              dV[c] += sc*( ir*(-m*ut*invL - qmu) - nu0*(-ut*invL - q0) );
+            }
+          }
+          const dlong id = e*p_Np*p_NVfields + n;
+          V[id + 0*p_Np] += dV[0];
+          V[id + 1*p_Np] += dV[1];
+          V[id + 2*p_Np] += dV[2];
+        }
+      }
+    }
+  }
+}
+#endif

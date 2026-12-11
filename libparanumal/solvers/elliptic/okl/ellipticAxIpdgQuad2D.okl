@@ -73,6 +73,12 @@ void surfaceTerms(const int element,
   s_rhsq[j][i] -= 0.5f*WsJ*(nx*(gradqP.x+gradqM.x) +
                             ny*(gradqP.y+gradqM.y) +
                             tau*dq*hinv);
+
+#ifdef p_ellipticRobin
+  // Robin face (type 3): homogeneous Neumann above plus the boundary mass term (1/l) int q v ds of dq/dn = -q/l
+  // (Navier slip with slip length l for a tangential velocity component, p_ellipticRobin = 1/l)
+  if (bc==3) s_rhsq[j][i] += WsJ*((dfloat)p_ellipticRobin)*gradqM.w;
+#endif
 }
 
 @kernel void ellipticAxIpdgQuad2D(const dlong Nelements,

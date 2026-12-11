@@ -252,6 +252,23 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "FALSE",
              "Level set transport velocity on wall face nodes = tangential velocity of the first interior node (numerical slip of the contact point over one node spacing; the flow keeps its wall condition). TRUE, OUTER (all nodes between the wall and the fastest node of each normal grid line of the wall element take its tangential velocity) or FALSE; quads and hexes");
 
+  newSetting("WALL SLIP LENGTH",
+             "0",
+             "Navier slip on no-slip walls (flag 1, IPDG velocity): slip length l in length units, du_t/dn = -u_t/l for the tangential velocity, u.n = 0 (Robin condition in the velocity Helmholtz operators); 0: off (plain weak no-slip)");
+
+  newSetting("WALL SLIP REGION",
+             "ALL",
+             "Where the Navier slip acts: ALL wall faces, or CONTACT, only wall faces with min |phi| < WALL SLIP CONTACT WIDTH * eps (near contact lines; elsewhere plain no-slip)",
+             {"ALL", "CONTACT"});
+
+  newSetting("WALL SLIP CONTACT WIDTH",
+             "1.0",
+             "Width of the Navier slip region at contact lines in multiples of the property half width eps (WALL SLIP REGION CONTACT)");
+
+  newSetting("WALL STRONG NO SLIP",
+             "FALSE",
+             "Strong no-slip: set the velocity to zero at the face nodes of wall faces (tag 1) after the velocity solve and at the end of every flow step. The IPDG wall term scales with the viscosity, so with a nearly inviscid fluid the weak no-slip condition hardly constrains the wall nodes (TRUE or FALSE)");
+
   newSetting("LEVEL SET CUBATURE",
              "-1",
              "Volume term of the level set equation in the DG elements by over-integration: L2 projection (full mass matrix) of u.grad(phi) evaluated at this number of Gauss points per direction, as in a quadrature-based DG level set; the wall node values then move with the velocity inside the wall element (-1, default: N+2 points as the flow cubature; 0: collocation at the GLL nodes; quads and hexes)");
@@ -477,6 +494,10 @@ void mpsSettings_t::report() {
       reportSetting("LEVEL SET WALL SLIP");
       reportSetting("LEVEL SET WALL CONDITION");
       reportSetting("LEVEL SET CUBATURE");
+      reportSetting("WALL STRONG NO SLIP");
+      reportSetting("WALL SLIP LENGTH");
+      reportSetting("WALL SLIP REGION");
+      reportSetting("WALL SLIP CONTACT WIDTH");
       reportSetting("WALL BOUNDARY FLAGS");
       reportSetting("SYMMETRY BOUNDARY FLAGS");
       reportSetting("WALL REINITIALIZATION");

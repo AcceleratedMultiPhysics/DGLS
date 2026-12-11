@@ -186,6 +186,8 @@ public:
   dfloat filterStrength;          // modal filter of the velocity after each step (0: off)
   deviceMemory<dfloat> o_filter1D;
   kernel_t filterKernel;
+  kernel_t wallNoSlipKernel;   // WALL STRONG NO SLIP: zero velocity at wall face nodes
+  int wallStrongNoSlip = 0;
   int pressureIncremental;
   int pressureVariable;           // 1: variable coefficient pressure Poisson (no split)
   mpsVarPressure_t varPressure;
@@ -216,6 +218,10 @@ public:
   kernel_t contactAngleKernel;
   // local slip at contact lines: original mesh and u/v solver boundary flags, slip width (absolute)
   kernel_t contactLineSlipKernel;
+  kernel_t wallNavierKernel, wallNavierStressKernel;          // WALL SLIP LENGTH: Robin (Navier slip) type for the tangential velocity at walls
+  dfloat wallSlipLength = 0.0, wallSlipWidth = -1.0;   // width < 0: all wall faces
+  deviceMemory<int> o_EToBnav0;       // original mesh flags
+  void WallNavierSlip();
   deviceMemory<int> o_EToB0, o_EToBu0, o_EToBv0, o_EToBw0;
   dfloat contactLineSlipWidth = 0.0;
   dlong NslipFaces = 0;

@@ -34,6 +34,8 @@ OUT=$(awk '/^\[OUTPUT FILE NAME\]/{getline; print; exit}' ${SETUP})
 mkdir -p $(dirname ${OUT})
 cp ${SETUP} $(dirname ${OUT})/
 echo "setup ${SETUP}, ${NRANKS} ranks on ${NNODES} node(s) (${PPN} per node), output ${OUT}"
-/usr/bin/time -f "%e s" -o ${OUT}.time \
-  mpiexec -n ${NRANKS} --ppn ${PPN} --depth 8 --cpu-bind depth stdbuf -oL ./mpsMain ${SETUP} > ${OUT}.log 2>&1
-echo "exit $? ($(cat ${OUT}.time))"
+T0=${SECONDS}   # wall time with the bash timer (no /usr/bin/time on the Polaris compute nodes)
+mpiexec -n ${NRANKS} --ppn ${PPN} --depth 8 --cpu-bind depth stdbuf -oL ./mpsMain ${SETUP} > ${OUT}.log 2>&1
+RC=$?
+echo "$((SECONDS-T0)) s" > ${OUT}.time
+echo "exit ${RC} ($((SECONDS-T0)) s)"
