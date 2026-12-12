@@ -1,10 +1,11 @@
-# Variant of setupDamBreakObstacleH32Quad2D.rc: plain no-slip flow, contact points moved by LEVEL SET WALL SLIP OUTER (no local slip, no wall reinitialization).
+# Variant of setupDamBreakObstacleH32Quad2D.rc: Navier slip walls with l = h (formerly plain no-slip with the level set wall slip OUTER), no wall reinitialization.
 # Dam break with an obstacle (Koshizuka, Tamako & Oka 1995), h=1/32 (meshes/obstacle_h32.msh, make_obstacle_mesh.py 32), N=4:
 # column [0,1]x[0,2] in the tank [0,4]x[0,4], obstacle [2,2.164]x[0,0.329], lengths scaled by a = 0.146 m (data/mpsDamBreakObstacle2D.h).
 # Water/air: density ratio 833, Re = sqrt(g a^3)/nu = 1.75e5, viscosity ratio 55.55, sigma = 0. Numerics as setupDamBreakRoundH32Quad2D.rc:
 # IPDG velocity and pressure, split, local slip at contact lines (width 1) on all walls including the obstacle, wall reinitialization, CFL 0.05.
 # t = 1 is 0.122 s; the photographs of Koshizuka et al. are at 0.1-0.6 s (t = 0.8-4.9). Runs to t = 8 (0.98 s).
 # run (from solvers/mps): ./mpsMain paperSetup/damBreakObstacle/setupDamBreakObstacleH32Quad2D.rc > /home/ali/Desktop/multiphase/results/obstacle/h32/obs_h32.log 2>&1
+# (2026-12-11) LEVEL SET WALL SLIP OUTER was removed; walls now use Navier slip with l = h = 0.03125.
 [FORMAT]
 2.0
 
@@ -90,7 +91,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-/home/ali/Desktop/multiphase/results/obstacle/outer_h32/obs_h32
+/home/ali/Desktop/multiphase/results/obstacle/nav_h32/obs_h32
 
 [REINITIALIZATION]
 TRUE
@@ -257,8 +258,6 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-0.0
 
-[LEVEL SET WALL SLIP]
-OUTER
+[WALL SLIP LENGTH]
+0.03125

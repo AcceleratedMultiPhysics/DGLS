@@ -342,20 +342,6 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   bandCutKernel   = platform.buildKernel(fileName, "mpsBandCut", kernelInfo);
   bandTaperKernel = platform.buildKernel(fileName, "mpsBandTaper", kernelInfo);
 
-  levelSetWallSlip = settings.compareSetting("LEVEL SET WALL SLIP","TRUE") ? 1 :
-                     (settings.compareSetting("LEVEL SET WALL SLIP","OUTER") ? 2 : 0);
-  levelSetWallCondition = settings.compareSetting("LEVEL SET WALL CONDITION","TRUE") ? 1 : 0;
-  if (levelSetWallCondition) {
-    LIBP_ABORT("mps: LEVEL SET WALL CONDITION is implemented for quads only", mesh.elementType!=Mesh::QUADRILATERALS);
-    levelSetWallContactKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetWallSlip" + oklFileSuffix,
-                                                     "mpsLevelSetWallContactQuad2D", kernelInfo);
-  }
-  if (levelSetWallSlip) {
-    levelSetWallSlipKernel = platform.buildKernel(oklFilePrefix + "mpsLevelSetWallSlip" + oklFileSuffix,
-                                                  (mesh.dim==3) ? "mpsLevelSetWallSlipHex3D" : "mpsLevelSetWallSlipQuad2D",
-                                                  kernelInfo);
-  }
-
   settings.getSetting("LEVEL SET CUBATURE", levelSetCubature);
   if (levelSetCubature<0) levelSetCubature = mesh.N+2;   // default: N+2 Gauss points, as the flow (ins) cubature
   if (levelSetCubature>0) {

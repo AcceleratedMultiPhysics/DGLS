@@ -1,4 +1,4 @@
-# Variant of setupDamBreakRoundOuterH64Quad2D.rc on h=1/128 (meshes/dam_h128.msh): plain no-slip flow, LEVEL SET WALL SLIP OUTER, to t=3.5; CFL 0.025 with 2 advection subcycles (automatic dt 1.5625e-5, about 224 000 steps).
+# Variant of setupDamBreakRoundOuterH64Quad2D.rc on h=1/128 (meshes/dam_h128.msh): Navier slip walls with l = h (formerly LEVEL SET WALL SLIP OUTER), to t=3.5; CFL 0.025 with 2 advection subcycles (automatic dt 1.5625e-5, about 224 000 steps).
 # Dam break for the paper: column corner rounded with radius 0.1 (data/mpsDamBreakRound2D.h), h=1/64; otherwise as setupDamBreakRoundH32Quad2D.rc.
 # Dam break (Martin & Moyce 1952, set up as Saini et al. 2026): water column [0,1]^2 in [0,5]x[0,1.25], density ratio 833,
 # viscosity ratio 55.5, Re 42791 (water), sigma = 0. No-slip walls (meshes/dam_h128.msh, h=1/64, N=4), IPDG velocity and pressure,
@@ -9,6 +9,7 @@
 # on the right wall (|u|~15, advective CFL ~0.75).
 # Runs to t=6: the front reaches the right wall (x=5) at t~2.4, runs up the wall, and the reflected wave travels back.
 # run (from solvers/mps): ./mpsMain paperSetup/damBreak/setupDamBreakRoundH64Quad2D.rc > /home/ali/Desktop/multiphase/results/dambreak/round_h64/dam_h64.log 2>&1
+# (2026-12-11) LEVEL SET WALL SLIP OUTER was removed; walls now use Navier slip with l = h = 0.0078125.
 [FORMAT]
 2.0
 
@@ -94,7 +95,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-runs/dambreak/round_outer_h128/dam_h128
+runs/dambreak/round_nav_h128/dam_h128
 
 [REINITIALIZATION]
 TRUE
@@ -261,15 +262,12 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-0.0
-
 # OIFS advection substeps per flow step (the run-up jet reaches |u|~15)
 [ADVECTION SUBCYCLES]
 2
 
-[LEVEL SET WALL SLIP]
-OUTER
-
 [CHECKPOINT INTERVAL]
 0.25
+
+[WALL SLIP LENGTH]
+0.0078125

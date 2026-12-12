@@ -244,17 +244,13 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "0.25",
              "Fraction of the curvature limit above which an element uses the subcell surface force");
 
-  newSetting("CONTACT LINE SLIP WIDTH",
-             "0",
-             "Local free slip at contact lines on no-slip walls (flag 1): wall faces with min |phi| below this width, in multiples of the property half-width eps, are treated as slip walls for the step (IPDG velocity only; 0: off)");
-
-  newSetting("LEVEL SET WALL SLIP",
-             "FALSE",
-             "Level set transport velocity on wall face nodes = tangential velocity of the first interior node (numerical slip of the contact point over one node spacing; the flow keeps its wall condition). TRUE, OUTER (all nodes between the wall and the fastest node of each normal grid line of the wall element take its tangential velocity) or FALSE; quads and hexes");
-
   newSetting("WALL SLIP LENGTH",
              "0",
              "Navier slip on no-slip walls (flag 1, IPDG velocity): slip length l in length units, du_t/dn = -u_t/l for the tangential velocity, u.n = 0 (Robin condition in the velocity Helmholtz operators); 0: off (plain weak no-slip)");
+
+  newSetting("OUTFLOW BACKFLOW STABILIZATION",
+             "0",
+             "Backflow stabilization of the outflow boundary (flag 3): traction (1/rho)(-p n + mu du/dn) = beta (u.n)_- u instead of the do-nothing zero, explicit with the extrapolated velocity; beta >= 0.5 removes the inflow energy flux; 0: off");
 
   newSetting("WALL SLIP REGION",
              "ALL",
@@ -265,21 +261,13 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "1.0",
              "Width of the Navier slip region at contact lines in multiples of the property half width eps (WALL SLIP REGION CONTACT)");
 
-  newSetting("WALL STRONG NO SLIP",
-             "FALSE",
-             "Strong no-slip: set the velocity to zero at the face nodes of wall faces (tag 1) after the velocity solve and at the end of every flow step. The IPDG wall term scales with the viscosity, so with a nearly inviscid fluid the weak no-slip condition hardly constrains the wall nodes (TRUE or FALSE)");
-
   newSetting("LEVEL SET CUBATURE",
              "-1",
              "Volume term of the level set equation in the DG elements by over-integration: L2 projection (full mass matrix) of u.grad(phi) evaluated at this number of Gauss points per direction, as in a quadrature-based DG level set; the wall node values then move with the velocity inside the wall element (-1, default: N+2 points as the flow cubature; 0: collocation at the GLL nodes; quads and hexes)");
 
-  newSetting("LEVEL SET WALL CONDITION",
-             "FALSE",
-             "After every level set substep, reset phi on wall face nodes near contact points from the first interior node with the contact angle condition phi_w = phi_1 - d cos(theta) (CONTACT ANGLE; 90 degrees: phi_w = phi_1). TRUE or FALSE, quads only");
-
   newSetting("WALL BOUNDARY FLAGS",
              "1456",
-             "Boundary flags of the faces that get the wall treatments, written as digits without blanks (e.g. 145) (contact angle mirror and model, local wall reinitialization and its ghost condition); flags not listed, e.g. slip planes of symmetry, are left alone. Local slip at contact lines acts on flag 1 only");
+             "Boundary flags of the faces that get the wall treatments, written as digits without blanks (e.g. 145) (contact angle mirror and model, local wall reinitialization and its ghost condition); flags not listed, e.g. slip planes of symmetry, are left alone.");
 
   newSetting("SYMMETRY BOUNDARY FLAGS",
              "0",
@@ -400,6 +388,15 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("OUTPUT FILE NAME",
              "mps");
 
+  newSetting("OUTPUT PLANE",
+             "NONE",
+             "3D: write the nodes on a coordinate plane (x y z u v w p phi, float32) at every output to <OUTPUT FILE NAME>_<rank>_<k>.pln; NONE, X, Y or Z (the plane must be a nodal plane, e.g. an element face)",
+             {"NONE", "X", "Y", "Z"});
+
+  newSetting("OUTPUT PLANE POSITION",
+             "0.5",
+             "Coordinate of the OUTPUT PLANE");
+
   newSetting("OUTPUT INTERFACE",
              "FALSE",
              "3D: write the zero level triangles (tetrahedra of the GLL subcells) at every output to <name>_<rank>_<k>.tri",
@@ -490,13 +487,10 @@ void mpsSettings_t::report() {
       reportSetting("VISCOUS TREATMENT");
       reportSetting("IMPLICIT VISCOUS TOLERANCE");
       reportSetting("IMPLICIT VISCOUS MAX ITERATIONS");
-      reportSetting("CONTACT LINE SLIP WIDTH");
-      reportSetting("LEVEL SET WALL SLIP");
-      reportSetting("LEVEL SET WALL CONDITION");
       reportSetting("LEVEL SET CUBATURE");
-      reportSetting("WALL STRONG NO SLIP");
       reportSetting("WALL SLIP LENGTH");
       reportSetting("WALL SLIP REGION");
+      reportSetting("OUTFLOW BACKFLOW STABILIZATION");
       reportSetting("WALL SLIP CONTACT WIDTH");
       reportSetting("WALL BOUNDARY FLAGS");
       reportSetting("SYMMETRY BOUNDARY FLAGS");
@@ -525,6 +519,8 @@ void mpsSettings_t::report() {
     reportSetting("TIMING STEPS");
     reportSetting("TIMING WARMUP STEPS");
     reportSetting("OUTPUT INTERFACE");
+    reportSetting("OUTPUT PLANE");
+    reportSetting("OUTPUT PLANE POSITION");
     reportSetting("OUTPUT FILE NAME");
   }
 }

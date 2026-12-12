@@ -53,7 +53,9 @@ for n in (32, 64):
             s.update({'DATA FILE': f'data/mpsRisingBubble3D{tc[:3]}.h', 'MESH FILE': f'meshes/rb3d_h{n}.msh',
                       'MESH DIMENSION': '3', 'ELEMENT TYPE': '12', 'FINAL TIME': '0.1' if test else T,
                       'OUTPUT INTERVAL': '0.02', 'OUTPUT FILE STRIDE': '50', 'OUTPUT INTERFACE': 'TRUE', 'OUTPUT TO FILE': 'FALSE',
-                      'OUTPUT FILE NAME': f'{R32}/{name}/{name}', 'CHECKPOINT INTERVAL': CHK[test]})
+                      'OUTPUT FILE NAME': f'{R32}/{name}/{name}', 'CHECKPOINT INTERVAL': CHK[test],
+                      # centre plane z = 0.5 (x y z u v w p phi at every output, .pln) for the velocity figures
+                      'OUTPUT PLANE': 'Z', 'OUTPUT PLANE POSITION': '0.5'})
             if tc == 'TC2':
                 s['TIME STEP'] = {32: '7.8e-5', 64: '1.95e-5'}[n]
             for k in ('BOX DIMX', 'BOX DIMY', 'BOX NX', 'BOX NY', 'BOX BOUNDARY FLAG'):

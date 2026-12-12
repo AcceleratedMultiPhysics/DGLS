@@ -2,6 +2,7 @@
 # mesh: python3 meshes/genTankCylinderHex.py meshes/mrcyl_h0625c03.msh 0.0625 hc=0.03   (98016 hexes, open top)
 # about 12.3K hexes per GPU on 8 ranks; 96 faces around the cylinder, 5 O-grid layers
 # level set wall slip TRUE (first interior node); OUTER gave a water sheet on the side walls in 3D
+# (2026-12-11) LEVEL SET WALL SLIP TRUE was removed; walls now use Navier slip with l = h = 0.0625.
 [FORMAT]
 2.0
 
@@ -194,12 +195,6 @@ HARMONIC
 [FLOW FILTER STRENGTH]
 0.05
 
-[CONTACT LINE SLIP WIDTH]
-0.0
-
-[LEVEL SET WALL SLIP]
-TRUE
-
 [GRAVITY X]
 0.0
 
@@ -230,3 +225,6 @@ TRUE
 
 [CHECKPOINT WALLTIME]
 7.6
+
+[WALL SLIP LENGTH]
+0.0625

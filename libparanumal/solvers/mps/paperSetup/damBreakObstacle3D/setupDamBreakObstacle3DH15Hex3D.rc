@@ -1,4 +1,5 @@
 # 3D dam break with obstacle (Kleefsman et al. 2005, SPHERIC Test 2), h = 0.015 m, N = 4, to t = 6 s, 32 GPUs; mesh: python3 meshes/genTankObstacleHex.py meshes/dam3d_obs_h15.msh 0.015. Written by make_setups.py
+# (2026-12-11) LEVEL SET WALL SLIP OUTER was removed; walls now use Navier slip with l = h = 0.015.
 [FORMAT]
 2.0
 
@@ -191,12 +192,6 @@ HARMONIC
 [FLOW FILTER STRENGTH]
 0.05
 
-[CONTACT LINE SLIP WIDTH]
-0.0
-
-[LEVEL SET WALL SLIP]
-OUTER
-
 [GRAVITY X]
 0.0
 
@@ -218,3 +213,5 @@ paperSetup/damBreakObstacle3D/probes_kleefsman.txt
 [PROBE INTERVAL]
 0.001
 
+[WALL SLIP LENGTH]
+0.015

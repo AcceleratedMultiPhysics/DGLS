@@ -83,8 +83,6 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
   if (bandEnabled && bandTaper)
     bandTaperKernel(NbandElements, o_bandElements, taperStart, taperEnd,
                     bandLayers, o_elementLayer, o_Phi, o_U);
-  if (levelSetWallSlip && NbandElements)
-    levelSetWallSlipKernel(NbandElements, o_bandElements, mesh.o_EToB, mesh.o_sgeo, levelSetWallSlip, o_U);
   vTraceHalo.Exchange(o_U, 1);
 
   // a priori marking at every stage

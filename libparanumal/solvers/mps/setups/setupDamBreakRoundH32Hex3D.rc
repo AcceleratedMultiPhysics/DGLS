@@ -6,6 +6,7 @@
 # SYMMETRY BOUNDARY FLAGS 6.
 # mesh: python3 meshes/genBoxHex.py meshes/dam3d_h32.msh 0 5 0 1.25 0 1 160 40 32 1 1 1 1 1 1
 # run (from solvers/mps): ./mpsMain setups/setupDamBreakRoundH32Hex3D.rc > dam3d_h32.log 2>&1
+# (2026-12-11) the former local contact line slip (width 1) is written as Navier slip with l = 1e6 (free slip) near contact lines.
 [FORMAT]
 2.0
 
@@ -224,8 +225,14 @@ HARMONIC
 [FLOW FILTER STRENGTH]
 0.05
 
-[CONTACT LINE SLIP WIDTH]
-1.0
-
 [WALL BOUNDARY FLAGS]
 1456
+
+[WALL SLIP LENGTH]
+1e6
+
+[WALL SLIP REGION]
+CONTACT
+
+[WALL SLIP CONTACT WIDTH]
+1

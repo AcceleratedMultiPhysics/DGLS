@@ -261,9 +261,6 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-0.0
-
 # OIFS advection substeps per flow step (the run-up jet reaches |u|~15)
 [ADVECTION SUBCYCLES]
 2

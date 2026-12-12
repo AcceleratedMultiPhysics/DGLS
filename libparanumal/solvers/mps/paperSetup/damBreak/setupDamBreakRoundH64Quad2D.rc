@@ -8,6 +8,7 @@
 # on the right wall (|u|~15, advective CFL ~0.75).
 # Runs to t=6: the front reaches the right wall (x=5) at t~2.4, runs up the wall, and the reflected wave travels back.
 # run (from solvers/mps): ./mpsMain paperSetup/damBreak/setupDamBreakRoundH64Quad2D.rc > /home/ali/Desktop/multiphase/results/dambreak/round_h64/dam_h64.log 2>&1
+# (2026-12-11) the former local contact line slip (width 1) is written as Navier slip with l = 1e6 (free slip) near contact lines.
 [FORMAT]
 2.0
 
@@ -260,9 +261,15 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-1.0
-
 # OIFS advection substeps per flow step (the run-up jet reaches |u|~15)
 [ADVECTION SUBCYCLES]
 2
+
+[WALL SLIP LENGTH]
+1e6
+
+[WALL SLIP REGION]
+CONTACT
+
+[WALL SLIP CONTACT WIDTH]
+1

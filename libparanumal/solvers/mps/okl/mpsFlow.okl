@@ -74,25 +74,6 @@ dfloat mpsFlowHeaviside(const dfloat p, const dfloat eps){
   }
 }
 
-// strong no-slip: U = 0 at the face nodes of wall faces (tag 1, the current tags: faces switched to slip by the
-// contact line slip are left alone); edge and corner nodes are zeroed by every wall face that holds them
-@kernel void mpsWallNoSlip(const dlong Nelements,
-                           @restrict const int   * EToB,
-                           @restrict const dlong * vmapM,
-                           @restrict dfloat * U){
-  for(dlong e=0;e<Nelements;++e;@outer(0)){
-    for(int i=0;i<p_Nfp;++i;@inner(0)){
-      for (int f=0;f<p_Nfaces;++f) {
-        if (EToB[e*p_Nfaces+f]==1) {
-          const dlong id = vmapM[e*p_Nfaces*p_Nfp + f*p_Nfp + i];
-          const dlong ee = id/p_Np; const int n = id%p_Np;
-          for (int fld=0;fld<p_NVfields;++fld) U[ee*p_Np*p_NVfields + fld*p_Np + n] = 0.0;
-        }
-      }
-    }
-  }
-}
-
 // n = G/|G| (in place), vector field
 @kernel void mpsNormalize(const dlong Nelements,
                           @restrict dfloat * G){

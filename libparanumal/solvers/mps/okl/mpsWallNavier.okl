@@ -4,7 +4,7 @@ component normal to the face stays Dirichlet (elliptic type 1, u.n = 0 imposed w
 get the Robin type 3, du_t/dn = -u_t/l, whose boundary term (1/l) int u_t v ds is added by the elliptic IPDG operator
 (p_ellipticRobin = 1/l). The mesh flag of an active face becomes the slip flag of its normal direction (4: x, 5: y,
 6: z), so that the other operators (advection, divergence, projection, penalty) see a wall with u.n = 0 and a free
-tangential velocity, as for the local contact line slip; the Helmholtz solve then differs from free slip only by the
+tangential velocity; the Helmholtz solve then differs from free slip only by the
 Robin friction. Region: width < 0 all wall faces; otherwise only wall faces with min |phi| < width (near contact
 lines), the others keep plain no-slip (flag 1). Box-aligned walls: the dominant normal direction decides.
 */

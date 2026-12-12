@@ -1,10 +1,11 @@
-# Variant of setupDamBreakRoundH32Quad2D.rc: plain no-slip flow, contact points moved by LEVEL SET WALL SLIP OUTER (no local slip, no wall reinitialization).
+# Variant of setupDamBreakRoundH32Quad2D.rc: Navier slip walls with l = h (formerly plain no-slip with the level set wall slip OUTER), no wall reinitialization.
 # Dam break for the paper: column corner rounded with radius 0.1 (data/mpsDamBreakRound2D.h), h=1/32; otherwise as setupDamBreakSharpCornerH32Quad2D.rc (sharp corner).
 # Dam break (Martin & Moyce 1952, set up as Saini et al. 2026): water column [0,1]^2 in [0,5]x[0,1.25], density ratio 833,
 # viscosity ratio 55.5, Re 42791 (water), sigma = 0. No-slip walls (meshes/dam_h32.msh, h=1/32, N=4), IPDG velocity and pressure,
 # single-pass incremental density split, property thickness xi=6, harmonic density, modal filter 0.05, automatic dt with CFL 0.05 (6.25e-5; with slip walls the fixed dt=1.25e-4 failed at t~2.95). Local slip at contact lines: wall faces with min |phi| < eps are slip faces (CONTACT LINE SLIP WIDTH 1). Local wall reinitialization on (as on h=1/64).
 # Runs to t=6: the front reaches the right wall (x=5) at t~2.4, runs up the wall, and the reflected wave travels back.
 # run (from solvers/mps): ./mpsMain paperSetup/damBreak/setupDamBreakRoundH32Quad2D.rc > /home/ali/Desktop/multiphase/results/dambreak/round_h32/dam_h32.log 2>&1
+# (2026-12-11) LEVEL SET WALL SLIP OUTER was removed; walls now use Navier slip with l = h = 0.03125.
 [FORMAT]
 2.0
 
@@ -90,7 +91,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-/home/ali/Desktop/multiphase/results/dambreak/round_outer_h32/dam_h32
+/home/ali/Desktop/multiphase/results/dambreak/round_nav_h32/dam_h32
 
 [REINITIALIZATION]
 TRUE
@@ -257,8 +258,6 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-0.0
 
-[LEVEL SET WALL SLIP]
-OUTER
+[WALL SLIP LENGTH]
+0.03125

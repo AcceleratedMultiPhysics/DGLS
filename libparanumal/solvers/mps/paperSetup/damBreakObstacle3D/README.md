@@ -5,8 +5,8 @@
   (r = 0.1 m), as in the 2D dam break of the paper.
 - **Fluids**: water and air, densities scaled by the water density (ρ 1 / 0.0012, so pressures come out in kPa),
   ν_water = 1e-6 m²/s, μ_air = μ_water/55.5, g = 9.81 m/s² in −z, no surface tension.
-- **Walls**: no-slip (floor, side walls, end walls, the five faces of the box), contact lines moved by
-  `LEVEL SET WALL SLIP OUTER`; top: outflow (p = 0).
+- **Walls**: Navier slip with slip length l = h (`WALL SLIP LENGTH`; floor, side walls, end walls, the five faces of the
+  box); top: outflow (p = 0), optionally with `OUTFLOW BACKFLOW STABILIZATION`.
 - **Numerics**: as the 2D dam break (IPDG, single-pass split, N = 4, ξ = 6, harmonic density, filter 0.05, CFL 0.05).
 - **Probes** (`probes_kleefsman.txt`, every 1 ms): pressure P1–P8 on the box (front face x = 0.8245, top z = 0.161),
   water height H1–H4 on vertical lines. H1 and H3 are named after the columns of the experimental data file

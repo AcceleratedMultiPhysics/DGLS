@@ -241,16 +241,31 @@ void mps_t::Report(dfloat time, int tstep){
         if (hH[id] > 0.999) { pin += w*hp[id]; win += w; }
         if (hH[id] < 0.001) { pout += w*hp[id]; wout += w; }
       }
-    if (getenv("MPS_MAXULOC") && mesh.size==1) {
+    if (getenv("MPS_MAXULOC")) {
+      // MPI: the rank holding the global maximum prints it (dense phase: rho > half the global max rho)
       memory<dfloat> hphi(N); o_phi.copyTo(hphi, N);
+      dfloat gU = umax, gRho = rhoMaxLoc;
+      comm.Allreduce(gU, Comm::Max); comm.Allreduce(gRho, Comm::Max);
+      if (mesh.size>1) {   // recompute the local dense max against the global density threshold
+        umaxDense = 0.0;
+        for (dlong e=0;e<mesh.Nelements;++e)
+          for (int n=0;n<mesh.Np;++n) {
+            const dlong id = e*mesh.Np+n; dfloat u2 = 0.0;
+            for (int fld=0;fld<NVfields;++fld) { const dfloat uf = hu[e*mesh.Np*NVfields+fld*mesh.Np+n]; u2 += uf*uf; }
+            if (hrho[id] > 0.5*gRho && sqrt(u2) > umaxDense) { umaxDense = sqrt(u2); idMaxDense = id; }
+          }
+      }
+      dfloat gD = umaxDense; comm.Allreduce(gD, Comm::Max);
       for (int q=0;q<2;++q) {
+        if (q==0 && umax < gU) continue;
+        if (q==1 && (umaxDense < gD || gD <= 0.0)) continue;
         const dlong id = q ? idMaxDense : idMax;
         const dlong e = id/mesh.Np, n = id%mesh.Np;
         dfloat uu[3] = {0,0,0};
         for (int fld=0;fld<NVfields;++fld) uu[fld] = hu[e*mesh.Np*NVfields+fld*mesh.Np+n];
-        printf("%10.5f (%6d): maxuloc %s |u| %.3e u (%.3e %.3e %.3e) at x %.4f y %.4f z %.4f phi %+.4f rho %.4g elem %lld\n",
+        printf("%10.5f (%6d): maxuloc %s |u| %.3e u (%.3e %.3e %.3e) at x %.4f y %.4f z %.4f phi %+.4f rho %.4g elem %lld rank %d\n",
                time, tstep, q ? "dense" : "all  ", sqrt(uu[0]*uu[0]+uu[1]*uu[1]+uu[2]*uu[2]), uu[0], uu[1], uu[2],
-               mesh.x[id], hy[id], is3D ? mesh.z[id] : 0.0, hphi[id], hrho[id], (long long)e);
+               mesh.x[id], hy[id], is3D ? mesh.z[id] : 0.0, hphi[id], hrho[id], (long long)e, mesh.rank);
       }
     }
     comm.Allreduce(umax, Comm::Max);
@@ -301,18 +316,41 @@ void mps_t::Report(dfloat time, int tstep){
           fclose(ft);
         }
       }
+      // nodes on a coordinate plane (OUTPUT PLANE X|Y|Z, OUTPUT PLANE POSITION): binary float32 records
+      // x y z u v w p phi of this rank after a header line with the time and the record count (<name>_<rank>_<k>.pln);
+      // the plane must be a nodal plane (element faces), nodes on a shared face appear once per element
+      if (!settings.compareSetting("OUTPUT PLANE", "NONE")) {
+        const int ax = settings.compareSetting("OUTPUT PLANE", "X") ? 0 : (settings.compareSetting("OUTPUT PLANE", "Y") ? 1 : 2);
+        dfloat pos = 0.0; settings.getSetting("OUTPUT PLANE POSITION", pos);
+        std::vector<float> rec;
+        for (dlong e=0;e<mesh.Nelements;++e)
+          for (int n=0;n<mesh.Np;++n) {
+            const dlong id = e*mesh.Np+n;
+            const dfloat c = (ax==0) ? mesh.x[id] : ((ax==1) ? mesh.y[id] : mesh.z[id]);
+            if (std::fabs(c-pos) > 1e-7) continue;
+            const float r[8] = {(float)mesh.x[id], (float)mesh.y[id], (float)mesh.z[id],
+                                (float)hu[e*mesh.Np*NVfields+n], (float)hu[e*mesh.Np*NVfields+mesh.Np+n],
+                                (float)hu[e*mesh.Np*NVfields+2*mesh.Np+n], (float)hp[id], (float)phi[id]};
+            rec.insert(rec.end(), r, r+8);
+          }
+        hlong nrec = rec.size()/8;
+        hlong ntot = nrec; comm.Allreduce(ntot, Comm::Sum);
+        if (ntot==0 && mesh.rank==0) printf("mps: OUTPUT PLANE: no nodes on the plane (it must be a nodal plane)\n");
+        std::string nm;
+        settings.getSetting("OUTPUT FILE NAME", nm);
+        char pn[BUFSIZ];
+        sprintf(pn, "%s_%04d_%05d.pln", nm.c_str(), mesh.rank, NreportCalls);
+        FILE *fp = fopen(pn, "wb");
+        if (fp) {
+          fprintf(fp, "%.8f %lld\n", (double)time, (long long)nrec);
+          if (nrec) fwrite(rec.data(), sizeof(float), rec.size(), fp);
+          fclose(fp);
+        }
+      }
       const double sph = (As > 0) ? pow(M_PI, 1.0/3.0)*pow(6.0*Vs, 2.0/3.0)/As : 0.0;
       if (mesh.rank==0)
         printf("%10.5f (%6d): 3D sharp: volume %.8e, area %.8e, sphericity %.6f, centre of mass y %.6f, rise velocity %.6f\n",
                time, tstep, Vs, As, sph, Ys, Ws);
-    }
-    if (contactLineSlipWidth > 0.0) {
-      const dlong NF = mesh.Nelements*mesh.Nfaces;
-      memory<int> code(NF); mesh.o_EToB.copyTo(code, NF);
-      hlong nslip = 0;
-      for (dlong n=0;n<NF;++n) if (mesh.EToB[n]==1 && code[n]!=1) ++nslip;
-      comm.Allreduce(nslip, Comm::Sum);
-      if (mesh.rank==0) printf("%10.5f (%6d): contact line slip faces %lld\n", time, tstep, (long long)nslip);
     }
     if (levelSetMotion==2) {   // collective (Allreduce inside): all ranks, also without band elements
       dlong eMax; const dfloat dloc = GradientDeviationLocal(eMax);

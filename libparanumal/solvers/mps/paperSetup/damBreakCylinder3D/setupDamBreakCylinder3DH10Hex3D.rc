@@ -2,6 +2,7 @@
 # mesh: python3 meshes/genTankCylinderHex.py meshes/mrcyl_h10.msh 0.1   (open top)
 # rho 1000/1, mu 1e-3/1e-5 Pa s (scaled by rho_w: 1/0.001, 1e-6/1e-8); level set wall slip OUTER (paper dam treatment)
 # curved hexes on the cylinder: MESH CYLINDER RADIUS/CENTER (GLL nodes warped onto the circle, libs/mesh/meshCurveCylinderHex3D.cpp)
+# (2026-12-11) LEVEL SET WALL SLIP OUTER was removed; walls now use Navier slip with l = h = 0.1.
 [FORMAT]
 2.0
 
@@ -194,12 +195,6 @@ HARMONIC
 [FLOW FILTER STRENGTH]
 0.05
 
-[CONTACT LINE SLIP WIDTH]
-0.0
-
-[LEVEL SET WALL SLIP]
-OUTER
-
 [GRAVITY X]
 0.0
 
@@ -224,3 +219,6 @@ TRUE
 
 [MESH CYLINDER CENTER Y]
 0.75
+
+[WALL SLIP LENGTH]
+0.1

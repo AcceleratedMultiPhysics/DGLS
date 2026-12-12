@@ -3,17 +3,16 @@
 benchmark Test 2): tank [0,3.22]x[0,1]x[0,1] m, box [0.6635,0.8245]x[0.2985,0.7015]x[0,0.161] m removed. The grid is a
 tensor product with lines at the faces of the box, every interval divided into near-uniform cells of size about h.
 Boundary tags (ins/mps convention): 1 no-slip wall (floor, side walls, end walls and the five faces of the box),
-3 outflow at the open top z = 1 (TOP=1 tags the top as a wall instead). Hex vertex order: libParanumal (r along x,
+3 outflow at the open top z = 1. Hex vertex order: libParanumal (r along x,
 s along y, t along z).
 
-usage: genTankObstacleHex.py out.msh h [TOP]
+usage: genTankObstacleHex.py out.msh h
 e.g.   genTankObstacleHex.py dam3d_h30.msh 0.03       (108 x 34 x 34 cells minus the box)
 """
 import sys, math
 
 out = sys.argv[1]
 h = float(sys.argv[2])
-topTag = 1 if (len(sys.argv) > 3 and sys.argv[3] == '1') else 3
 
 XB = [0.0, 0.6635, 0.8245, 3.22]
 YB = [0.0, 0.2985, 0.7015, 1.0]
@@ -61,7 +60,7 @@ for k in range(NZ):
                      (0, 0, -1): (v[0], v[1], v[2], v[3]), (0, 0, 1): (v[4], v[7], v[6], v[5])}
             for (di, dj, dk), q in faces.items():
                 if not keep(i + di, j + dj, k + dk):
-                    tag = topTag if (dk == 1 and k + 1 == NZ) else 1
+                    tag = 3 if (dk == 1 and k + 1 == NZ) else 1
                     quads.append((tag,) + q)
 
 with open(out, 'w') as f:

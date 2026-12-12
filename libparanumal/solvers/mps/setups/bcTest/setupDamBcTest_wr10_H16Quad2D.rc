@@ -257,8 +257,5 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-0.0
-
 [WALL REINITIALIZATION INTERVAL]
 10

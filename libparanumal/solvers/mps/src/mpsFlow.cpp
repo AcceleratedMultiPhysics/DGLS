@@ -344,9 +344,6 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   surfaceForceKernel = platform.buildKernel(fileName, "mpsSurfaceForce", kernelInfo);
   surfaceForceSubcellKernel = platform.buildKernel(fileName, "mpsSurfaceForceSubcell" + suffix, kernelInfo);
   filterKernel       = platform.buildKernel(fileName, "mpsFilter" + suffix, kernelInfo);
-  wallStrongNoSlip   = settings.compareSetting("WALL STRONG NO SLIP", "TRUE") ? 1 : 0;
-  if (wallStrongNoSlip)
-    wallNoSlipKernel = platform.buildKernel(fileName, "mpsWallNoSlip", kernelInfo);
 
   // 1D modal filter F = V diag(sigma) V^{-1}, top mode(s) above kc = N-1 attenuated by alpha
   {
@@ -378,23 +375,9 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
                                             "mpsContactAngle" + suffix, kernelInfo);
   o_gllz = platform.malloc<dfloat>(mesh.gllz);
 
-  // local slip at contact lines (IPDG velocity: the u, v solvers read their boundary flags at every solve)
-  settings.getSetting("CONTACT LINE SLIP WIDTH", contactLineSlipWidth);
-  contactLineSlipWidth *= propertyEps;
-  if (contactLineSlipWidth > 0.0) {
-    LIBP_ABORT("mps: CONTACT LINE SLIP WIDTH needs IPDG velocity", flow.vDisc_c0);
-    contactLineSlipKernel = platform.buildKernel(std::string(DMPS "/okl/") + "mpsContactLineSlip.okl",
-                                                 "mpsContactLineSlip", kernelInfo);
-    o_EToB0  = platform.malloc<int>(mesh.EToB);
-    o_EToBu0 = platform.malloc<int>(flow.uSolver.EToB);
-    o_EToBv0 = platform.malloc<int>(flow.vSolver.EToB);
-    if (mesh.dim==3) o_EToBw0 = platform.malloc<int>(flow.wSolver.EToB);
-  }
-
   // Navier slip at walls (WALL SLIP LENGTH): tangential velocity components of wall faces become Robin faces
   if (wallSlipLength > 0.0) {
     LIBP_ABORT("mps: WALL SLIP LENGTH needs IPDG velocity", flow.vDisc_c0);
-    LIBP_ABORT("mps: WALL SLIP LENGTH and CONTACT LINE SLIP WIDTH cannot be combined", contactLineSlipWidth > 0.0);
     LIBP_ABORT("mps: WALL SLIP LENGTH is implemented for quadrilaterals and hexahedra only (Robin term in ellipticAxIpdgQuad2D/Hex3D)",
                mesh.elementType!=Mesh::QUADRILATERALS && mesh.elementType!=Mesh::HEXAHEDRA);
     wallSlipWidth = -1.0;
@@ -410,6 +393,13 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
     WallNavierSlip();
     if (mesh.rank==0) printf("mps: Navier slip at walls, slip length %g, %s\n", wallSlipLength,
                              wallSlipWidth < 0.0 ? "all wall faces" : "wall faces near contact lines");
+  }
+
+  // backflow stabilization of the outflow boundary (OUTFLOW BACKFLOW STABILIZATION)
+  settings.getSetting("OUTFLOW BACKFLOW STABILIZATION", outflowBackflowBeta);
+  if (outflowBackflowBeta > 0.0) {
+    outflowBackflowKernel = platform.buildKernel(std::string(DMPS "/okl/") + "mpsOutflowBackflow.okl", "mpsOutflowBackflow", kernelInfo);
+    if (mesh.rank==0) printf("mps: outflow backflow stabilization, beta %g\n", outflowBackflowBeta);
   }
 
   // subcycling: the ins subcycle advection kernels (advecting velocity Ue, advected field U)
@@ -439,22 +429,6 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
 // sigma kappa grad G with the same DG gradient as the pressure (balanced force), G the
 // density weighted Heaviside (the force sits on the heavy side and f/rho does not blow
 // up in the light phase at large density ratios)
-// local slip at contact lines: wall faces near the interface become slip faces for this step
-void mps_t::ContactLineSlip(){
-  if (contactLineSlipWidth <= 0.0) return;
-  const dlong NF = mesh.Nelements*mesh.Nfaces;
-  mesh.o_EToB.copyFrom(o_EToB0, NF);
-  flow.uSolver.o_EToB.copyFrom(o_EToBu0, NF);
-  flow.vSolver.o_EToB.copyFrom(o_EToBv0, NF);
-  if (mesh.dim==3) {
-    flow.wSolver.o_EToB.copyFrom(o_EToBw0, NF);
-    contactLineSlipKernel(mesh.Nelements, contactLineSlipWidth, o_EToB0, mesh.o_vmapM, mesh.o_sgeo, o_phi,
-                          mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB, flow.wSolver.o_EToB);
-  } else
-    contactLineSlipKernel(mesh.Nelements, contactLineSlipWidth, o_EToB0, mesh.o_vmapM, mesh.o_sgeo, o_phi,
-                          mesh.o_EToB, flow.uSolver.o_EToB, flow.vSolver.o_EToB);
-}
-
 // Navier slip: Robin type for the tangential velocity components of wall faces (all, or near contact lines)
 void mps_t::WallNavierSlip(){
   if (wallSlipLength <= 0.0) return;
@@ -468,7 +442,6 @@ void mps_t::WallNavierSlip(){
 
 void mps_t::UpdateProperties(const dfloat T){
 
-  ContactLineSlip();
   if (wallSlipWidth >= 0.0) WallNavierSlip();   // the contact line region moves
 
   const dlong N = mesh.Nelements*mesh.Np;
@@ -637,6 +610,9 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     ViscousRemainder(o_Utilde, o_Visc, T);
   else
     platform.linAlg().set(NU, (dfloat)0.0, o_Visc);
+  // outflow traction beta (u.n)_- u (extrapolated u), lifted into the explicit forcing
+  if (outflowBackflowBeta > 0.0)
+    outflowBackflowKernel(mesh.Nelements, outflowBackflowBeta, mesh.o_EToB, mesh.o_vmapM, mesh.o_sgeo, o_Utilde, o_Visc);
 
   // extrapolated pressure
   if (pressureOrder==2 && flowStep>0)
@@ -673,8 +649,6 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     NiterU = flow.NiterU; NiterV = flow.NiterV; if (mesh.dim==3) NiterW = flow.NiterW;
     // implicit variable viscosity: correct U* from the explicit V(u~) to V(U*)
     if (viscousImplicit) ImplicitViscousSolve(o_Ustar, gamma, T);
-    // strong no-slip: U* = 0 at the wall face nodes
-    if (wallStrongNoSlip) wallNoSlipKernel(mesh.Nelements, mesh.o_EToB, mesh.o_vmapM, o_Ustar);
     if (audit && pass==0) { auditMax("U*", o_Ustar, 1.0, false, nullptr); o_aPrev.copyFrom(o_Ustar, NU); }
 
     // constant coefficient pressure (increment) solve: -Lap p = -(gamma rho0) div U*
@@ -738,9 +712,6 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     auditMax("Unew", o_Ustar, 1.0, false, nullptr);
     printf("wallaudit t %.5f nodes %d%s\n", T, (int)aNode.size(), aLine.c_str());
   }
-
-  // strong no-slip on U^{n+1}: the projection adds a tangential gradient at the walls
-  if (wallStrongNoSlip) wallNoSlipKernel(mesh.Nelements, mesh.o_EToB, mesh.o_vmapM, o_Ustar);
 
   // rotate histories: U^{n+1} goes to the slot of U^{n-2}
   U2.copyFrom(o_Ustar, NU);
@@ -1000,8 +971,6 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
 
   for (int s=0;s<NlsSubsteps;++s) {
     Step(t0 + s*h, h);
-    if (levelSetWallCondition && NbandElements)
-      levelSetWallContactKernel(NbandElements, o_bandElements, mesh.o_EToB, mesh.o_x, mesh.o_y, cosContactAngle, o_phi);
     BandCheck();
   }
 

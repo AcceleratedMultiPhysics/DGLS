@@ -1,5 +1,6 @@
 # Dam break refinement study: setupDamBreakRoundOuterH32Quad2D.rc on h=1/8, N=4, to t=3.5.
-# run (from solvers/mps): ./mpsMain paperSetup/damBreak/setupDamBreakRoundOuterH8Quad2D.rc > /home/ali/Desktop/multiphase/results/dambreak/round_outer_h8/dam_h8.log
+# run (from solvers/mps): ./mpsMain paperSetup/damBreak/setupDamBreakRoundOuterH8Quad2D.rc > /home/ali/Desktop/multiphase/results/dambreak/round_nav_h8/dam_h8.log
+# (2026-12-11) LEVEL SET WALL SLIP OUTER was removed; walls now use Navier slip with l = h = 0.125.
 [FORMAT]
 2.0
 
@@ -85,7 +86,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-/home/ali/Desktop/multiphase/results/dambreak/round_outer_h8/dam_h8
+/home/ali/Desktop/multiphase/results/dambreak/round_nav_h8/dam_h8
 
 [REINITIALIZATION]
 TRUE
@@ -252,8 +253,6 @@ HARMONIC
 0.05
 
 # local free slip on wall faces near the interface (multiples of eps)
-[CONTACT LINE SLIP WIDTH]
-0.0
 
-[LEVEL SET WALL SLIP]
-OUTER
+[WALL SLIP LENGTH]
+0.125

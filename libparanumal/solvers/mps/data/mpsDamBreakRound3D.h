@@ -27,7 +27,7 @@ SOFTWARE.
 // Dam break on hexahedra, the 3D extension of mpsDamBreakRound2D.h (Saini et al. 2026; Martin & Moyce 1952): water column
 // [0,1]x[0,1]x[0,Lz] (phi < 0) in the tank [0,5]x[0,1.25]x[0,Lz], gravity -y, rho 1 / 0.0012, mu 1/Re (Re = 42791),
 // viscosity ratio 55.55; the top corner of the column is rounded with radius MPS_DAM_RC (uniform in z). Walls: flag 1
-// (no slip, with CONTACT LINE SLIP WIDTH local slip), or slip flags 4, 5, 6; z planes that are symmetry planes take
+// (no slip, optionally Navier slip: WALL SLIP LENGTH), or slip flags 4, 5, 6; z planes that are symmetry planes take
 // flag 6 and are left out of WALL BOUNDARY FLAGS. Initial pressure: hydrostatic in the column; the nodes on the column
 // faces x = 1, y = 1 (element faces of the usual meshes) get the air value, independent of round-off in their coordinates.
 
