@@ -46,48 +46,85 @@ The draft's sizes (strong h = 1/48 and 1/64, weak 1/24 and 1/32 per GPU) are all
 
 ## Submitting (from `solvers/mps`, after building `mpsMain` on the machine)
 
-There is one job per node count. Each job runs all strong and weak setups that need that many nodes, one after the other.
-Weak runs smaller than one node (P = 1, 2, 6) run in the one-node job.
+The ALCF user guide (github.com/argonne-lcf/user-guides, read 2026-12-12) sets these queue limits:
 
-    paperSetup/scaling/submit_scaling.sh polaris 1          # FIRST: one-node job, also fills the kernel cache
-    paperSetup/scaling/submit_scaling.sh polaris all        # all node counts (1, 2, 4, 6, 8, 10)
-    paperSetup/scaling/submit_scaling.sh aurora 1
-    paperSetup/scaling/submit_scaling.sh aurora 2 4 8 16 32 64 128
-    GROUP=weak SIZE=H24 paperSetup/scaling/submit_scaling.sh aurora 1 2    # a subset
-    DRYRUN=1 paperSetup/scaling/submit_scaling.sh aurora all                # print the qsub lines only
+| machine | queue | nodes | walltime | limit |
+|---|---|---|---|---|
+| Polaris | debug-scaling | 1–10 | 1 h | one job per user, running or queued |
+| Aurora | debug-scaling | 2–256 | 1 h | one job per user, running or queued |
+| Aurora | debug | 1–2 | 1 h | one job per user |
 
-Settings of `submit_scaling.sh`:
+Because only one job may be queued at a time, the runs are packed into a few jobs. `submit_scaling.sh` submits them one
+after another: `qsub -W block=true` waits until each job has finished. Start the chain in the background on a login node,
+where it only waits:
 
-- `ACCOUNT`: project, default stabCNS. Set it if your Aurora allocation has another name.
-- Queue: every job goes to `debug-scaling` (`QUEUE`). Only node counts up to the queue limit are submitted
-  (`MAXNODES`, default 10 on Polaris and 31 on Aurora), i.e. 1, 2, 4, 6, 8, 10 nodes on Polaris (up to 40 GPUs) and 1, 2, 4, 8,
-  16 nodes on Aurora (up to 192 tiles); larger node counts are skipped with a note. On Aurora setups for them exist (`QUEUE=prod MAXNODES=128`); on Polaris
-  the setups stop at 10 nodes (extend the lists in `make_setups.py`). Check the limits with `qstat -Q`.
-- `WALLTIME`: default 1 h. The one-node Aurora job runs 15 setups.
+    nohup paperSetup/scaling/submit_scaling.sh polaris > scaling_polaris_submit.log 2>&1 &
+    nohup paperSetup/scaling/submit_scaling.sh aurora  > scaling_aurora_submit.log  2>&1 &
+    LIST=1 paperSetup/scaling/submit_scaling.sh aurora                 # show the jobs and stop
+    paperSetup/scaling/submit_scaling.sh polaris strong-H48 weak-H24    # only these jobs
+    DRYRUN=1 paperSetup/scaling/submit_scaling.sh aurora               # print the qsub lines
 
-The job script `pbs_scaling.sh` skips a setup whose log already holds a TIMING line, so a job can simply be resubmitted;
-`FORCE=1` reruns it.
+There is one job per group and size (`strong-H32`, …, `weak-H16`, …):
 
-The machine-specific parts of `pbs_scaling.sh`:
+- A job asks for the largest node count of its setups and runs them in order of P. mpiexec places a smaller run on the first
+  nodes of the job.
+- Polaris: 6 jobs of up to 10 nodes, with 4–8 setups each.
+- Aurora: node counts above 16 get their own job (e.g. `weak-H24-n64`), so 32-, 64- and 128-node allocations are not held
+  during the small runs. That makes 18 jobs.
+- A job skips setups whose log already has a TIMING line, so the chain can simply be restarted. `FORCE=1` reruns them.
+- Other settings: `ACCOUNT` (default stabCNS), `QUEUE`, `WALLTIME` (default 1 h), `GPU_AWARE=1`, and `CHAIN=0` to submit
+  everything at once (only for queues without the one-job limit).
 
-- **Polaris:** `mpiexec --ppn 4 --depth 8 --cpu-bind depth`.
-- **Aurora:**
-  - `ZE_FLAT_DEVICE_HIERARCHY=FLAT`, so the 12 tiles are 12 devices;
-  - rank r on a node takes device r. Do not use `gpu_tile_compact.sh` or `ZE_AFFINITY_MASK`;
-  - `--ppn 12` with the standard Aurora CPU binding list.
-- Both: `GPU_AWARE=1` sets `MPICH_GPU_SUPPORT_ENABLED` (Polaris) or `MPIR_CVAR_ENABLE_GPU` (Aurora). Use it only if
-  libParanumal was built with GPU-aware MPI.
-- Both: add the module lines of your build at the marked place.
+**Kernels first, interactively.** One interactive node compiles the kernels into the cache that all later jobs read.
 
-Thread models:
+Polaris:
 
-- Polaris: `CUDA`.
-- Aurora: `DPCPP` (OCCA's SYCL mode, with the oneAPI flags of `libs/core/platformProperties.cpp`). mps has not run on Aurora
-  yet. If DPCPP fails, regenerate the setups with OpenCL:
+    qsub -I -A stabCNS -q debug -l select=1:system=polaris -l walltime=01:00:00 -l filesystems=home:eagle
+    cd <path>/solvers/mps; module ...
+    export OCCA_CACHE_DIR=$PWD/.occa_polaris
+    mkdir -p runs/scaling/polaris/strong/strongpolarish32p4
+    mpiexec -n 4 --ppn 4 --depth 8 --cpu-bind depth ./mpsMain paperSetup/scaling/polaris/strong/setupStrongPolarisH32P4Hex3D.rc
 
-      python3 make_setups.py --machines aurora --model OpenCL
+Aurora:
+
+    qsub -I -A <project> -q debug -l select=1 -l walltime=01:00:00 -l filesystems=home:flare
+    cd <path>/solvers/mps; module ...
+    export OCCA_CACHE_DIR=$PWD/.occa_aurora ZE_FLAT_DEVICE_HIERARCHY=FLAT ONEAPI_DEVICE_SELECTOR=level_zero:gpu \
+           ZE_ENABLE_PCI_ID_DEVICE_ORDER=1 MPIR_CVAR_ENABLE_GPU=0
+    mkdir -p runs/scaling/aurora/strong/strongaurorah32p12
+    mpiexec -n 12 --ppn 12 --cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100 \
+            ./mpsMain paperSetup/scaling/aurora/strong/setupStrongAuroraH32P12Hex3D.rc
+
+### Ranks, cores and GPUs
+
+**Polaris:** 4 ranks per node, `--depth 8 --cpu-bind depth`. libParanumal gives local rank r GPU r, so no affinity wrapper
+is used.
+
+**Aurora:** 12 ranks per node, one per GPU tile.
+
+- *CPU:* the list binding of the ALCF guide for 12 ranks per node is
+  `--cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100`. That is 8 cores per rank,
+  ranks 0–5 on socket 0 and 6–11 on socket 1, with cores 0 and 52 left to the OS. The guide warns that `--cpu-bind depth`
+  with 12 ranks splits a rank across the sockets.
+- *GPU:* the Aurora programming environment defaults to `ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE`, i.e. 6 devices of 2 tiles.
+  - ALCF's general recommendation is `gpu_tile_compact.sh`, which sets `ZE_AFFINITY_MASK=<gpu>.<tile>` per rank, so each
+    rank sees one tile.
+  - libParanumal instead picks device = local rank (`libs/core/platformDeviceConfig.cpp`). The job therefore sets
+    `ZE_FLAT_DEVICE_HIERARCHY=FLAT`, which makes the 12 tiles 12 devices, plus `ZE_ENABLE_PCI_ID_DEVICE_ORDER=1`. Device
+    2g+t is then GPU g, tile t, which is the same rank↔tile mapping as `gpu_tile_compact.sh`, and no mask is set.
+  - `ONEAPI_DEVICE_SELECTOR=level_zero:gpu` leaves only the Level Zero GPU platform, so the DPCPP `PLATFORM NUMBER` 0 is
+    the GPUs.
+  - `GPU_BIND=compact` switches to `gpu_tile_compact.sh`. libParanumal then prints a harmless "oversubscribing device"
+    warning on every rank, because it sees only one device per rank.
+- *MPI:* `MPIR_CVAR_ENABLE_GPU` is 1 by default on Aurora. The job sets it to 0 unless `GPU_AWARE=1`, since the guide
+  advises turning it off when it is not used.
+- *Check once in the interactive session:* `sycl-ls` should list 12 `level_zero:gpu` devices with the variables above.
+- *Thread model:* `DPCPP`. mps has not run on Aurora yet. If it fails, run
+  `python3 make_setups.py --machines aurora --model OpenCL`. For OpenCL, check the platform number with `clinfo -l`, since
+  `ONEAPI_DEVICE_SELECTOR` does not apply to OpenCL.
 
 Logs: `runs/scaling/<machine>/{strong,weak}/<name>/<name>.log`, plus a `.time` file with the wall time of the whole run.
+The PBS output is `sc_<mac>_<job>.o<id>` in `solvers/mps`.
 
 ## Figures and tables
 

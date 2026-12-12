@@ -1,17 +1,21 @@
 #!/bin/bash
-# One PBS job = one node count: runs, one after the other, every scaling setup listed in SETUPS (submit_scaling.sh
-# fills it with all strong and weak setups of the machine that use this node count; weak runs with fewer ranks than a node,
-# e.g. P = 1, 2, 6, run in the one-node job). Submit from solvers/mps with submit_scaling.sh, not by hand.
+# One PBS job runs, one after the other, the scaling setups listed in SETUPS (submit_scaling.sh: one group and size per
+# job, in order of P); a run with fewer ranks than the job's nodes x GPUs uses the first nodes. Submit from solvers/mps
+# with submit_scaling.sh.
 #
 # Each run: TIMING WARMUP STEPS untimed steps + TIMING STEPS timed steps, no output files; the log ends with
 #   TIMING ranks <P> elements <K> N 4 steps 100 per_step ... levelset ... flow ... band ... itP ... itU ... itV ... itW ...
 # Logs: runs/scaling/<machine>/<group>/<name>/<name>.log (+ .time with the bash wall time of the whole run).
 #
-# Variables (qsub -v): MACHINE (polaris|aurora), SETUPS (colon-separated rc files), GPU_AWARE (1: GPU-aware MPI).
+# Variables (qsub -v): MACHINE (polaris|aurora), SETUPS (colon-separated rc files), GPU_AWARE (1: GPU-aware MPI),
+# GPU_BIND (aurora: flat (default) | compact), FORCE (1: rerun finished setups).
 #PBS -l place=scatter
 #PBS -j oe
 
 cd ${PBS_O_WORKDIR}
+# no core files: crashed ranks dumped cores into the working directory and filled the home quota on Polaris (2026-12-12);
+# run from the project file system (/eagle/<project>/..., /flare/<project>/...), not from home
+ulimit -c 0
 : ${MACHINE:?} ${SETUPS:?}
 NNODES=$(wc -l < ${PBS_NODEFILE})
 export OCCA_CACHE_DIR=${OCCA_CACHE_DIR:-${PBS_O_WORKDIR}/.occa_${MACHINE}}
@@ -27,11 +31,25 @@ case ${MACHINE} in
   aurora)
     GPN=12
     # load the modules mpsMain was built with (oneAPI is the default environment on Aurora)
-    # all 12 tiles visible as devices; rank r on a node takes device r (libs/core/platformDeviceConfig.cpp),
-    # so no gpu_tile_compact.sh / ZE_AFFINITY_MASK wrapper
-    export ZE_FLAT_DEVICE_HIERARCHY=FLAT
+    # GPU binding (ALCF user guide): the Aurora PE default is ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE (6 devices of 2 tiles),
+    # where ALCF recommends gpu_tile_compact.sh (ZE_AFFINITY_MASK per rank). libParanumal instead gives local rank r the
+    # device r (libs/core/platformDeviceConfig.cpp), so here every tile is made a device of its own (FLAT, 12 devices,
+    # in PCI order: device 2g+t = GPU g tile t) and no mask is set. With the CPU list below, ranks 0-5 run on socket 0
+    # and use the tiles of GPUs 0-2, ranks 6-11 socket 1 and GPUs 3-5 (the mapping of gpu_tile_compact.sh).
+    # ONEAPI_DEVICE_SELECTOR keeps only the Level Zero GPU platform, so the DPCPP platform 0 (PLATFORM NUMBER default)
+    # is the GPUs. (GPU_BIND=compact: use gpu_tile_compact.sh instead; every rank then sees one device and libParanumal
+    # prints a harmless "oversubscribing device 0" warning per rank.)
+    export ZE_ENABLE_PCI_ID_DEVICE_ORDER=1
+    if [ "${GPU_BIND:-flat}" = compact ]; then
+      WRAP=gpu_tile_compact.sh
+    else
+      export ZE_FLAT_DEVICE_HIERARCHY=FLAT
+      export ONEAPI_DEVICE_SELECTOR=level_zero:gpu
+    fi
+    # GPU-aware MPI is on by default on Aurora; off unless the build uses it (ALCF: disable when not needed)
     [ "${GPU_AWARE:-0}" = 1 ] && export MPIR_CVAR_ENABLE_GPU=1 || export MPIR_CVAR_ENABLE_GPU=0
-    BIND="--cpu-bind list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100"
+    # ALCF list binding for 12 ranks per node: 8 cores per rank, 6 ranks per socket (cores 0 and 52 left to the OS)
+    BIND="--cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100"
     ;;
   *) echo "unknown MACHINE ${MACHINE}"; exit 1;;
 esac
@@ -47,7 +65,7 @@ for SETUP in ${SETUPS//:/ }; do
   if grep -q "^TIMING ranks" ${OUT}.log 2>/dev/null && [ "${FORCE:-0}" != 1 ]; then echo "done already: ${OUT}.log"; continue; fi
   echo "== ${SETUP}: ${P} ranks, ${PPN} per node"
   T0=${SECONDS}
-  mpiexec -n ${P} --ppn ${PPN} ${BIND} stdbuf -oL ./mpsMain ${SETUP} > ${OUT}.log 2>&1
+  mpiexec -n ${P} --ppn ${PPN} ${BIND} ${WRAP} stdbuf -oL ./mpsMain ${SETUP} > ${OUT}.log 2>&1
   RC=$?
   echo "$((SECONDS-T0)) s" > ${OUT}.time
   echo "exit ${RC} ($((SECONDS-T0)) s): $(grep '^TIMING ranks' ${OUT}.log)"

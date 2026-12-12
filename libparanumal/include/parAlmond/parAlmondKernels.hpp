@@ -37,7 +37,9 @@ namespace parAlmond {
 
   //NC: Hard code these for now. Should be sufficient for GPU devices, but needs attention for CPU
   constexpr int blockSize = 256;
-  constexpr int NonzerosPerBlock = 2048; //should be a multiple of blockSize for good unrolling
+  constexpr int NonzerosPerBlock = 4096; //should be a multiple of blockSize for good unrolling
+                                        //(4096, was 2048: smoothed-aggregation coarse levels of large 3D periodic
+                                        // runs reach rows of >2048 nonzeros; 32 KB of shared memory per block)
 
   extern kernel_t SpMVcsrKernel1;
   extern kernel_t SpMVcsrKernel2;

@@ -1,45 +1,72 @@
 #!/bin/bash
-# Submit the scaling runs of one machine (run from solvers/mps), ONE JOB PER NODE COUNT, each running all strong and weak
-# setups that need that many nodes (sizes and rank counts in runs_table.txt):
+# Submit the scaling runs of one machine (run from solvers/mps). The debug-scaling queue allows only ONE job per user
+# (running, accruing or queued) on both Polaris and Aurora (ALCF user guide, 2026-12), so the runs are packed into a few
+# jobs and submitted ONE AFTER THE OTHER: qsub -W block=true waits until a job has finished before the next is submitted.
+# Start the chain on a login node in the background (it only waits):
 #
-#   paperSetup/scaling/submit_scaling.sh polaris 1              # first: the one-node job (also compiles the kernels)
-#   paperSetup/scaling/submit_scaling.sh polaris 2 4 8 16       # then the larger node counts
-#   paperSetup/scaling/submit_scaling.sh aurora all             # every node count of the machine
-#   GROUP=weak SIZE=H24 paperSetup/scaling/submit_scaling.sh aurora 1 2 4   # only these setups
+#   nohup paperSetup/scaling/submit_scaling.sh polaris > scaling_polaris_submit.log 2>&1 &
+#   nohup paperSetup/scaling/submit_scaling.sh aurora  > scaling_aurora_submit.log 2>&1 &
+#   paperSetup/scaling/submit_scaling.sh polaris strong-H48 weak-H24    # only these jobs
+#   LIST=1 paperSetup/scaling/submit_scaling.sh aurora                  # show the jobs (nodes, setups, queue) and stop
+#
+# Jobs: one per group and size (strong-H32, strong-H48, ..., weak-H16, ...). A job asks for the largest node count of its
+# setups and runs them in order of P; mpiexec puts a run with fewer ranks on the first nodes of the job. Node counts above
+# BUCKET (Aurora 16) get a job of their own (e.g. weak-H24-n64), so large allocations are not held during the small runs.
+# Queues (ALCF user guide): Polaris debug-scaling 1-10 nodes; Aurora debug-scaling 2-256 nodes, debug 1-2 nodes; 1 h max.
 #
 # Environment:
 #   ACCOUNT      PBS project (default stabCNS)
-#   QUEUE        default debug-scaling for every job
-#   MAXNODES     largest node count submitted (default the debug-scaling limit: polaris 10, aurora 31); larger node
-#                counts are skipped with a note (raise MAXNODES together with QUEUE=prod to run them)
-#   WALLTIME     default 01:00:00 (a job runs up to ~10 setups of a few minutes each: mesh, setup, 120 steps)
-#   GROUP=strong|weak, SIZE=H32 ...   restrict the setups;  GPU_AWARE=1 for GPU-aware MPI builds
-#   DRYRUN=1     print the qsub commands only
-# A finished run (log with a TIMING line) is skipped when a job is resubmitted; FORCE=1 reruns it.
+#   QUEUE        default debug-scaling (Aurora jobs of 1 node: debug)
+#   CHAIN=0      submit all jobs at once without waiting (only for queues without the one-job limit)
+#   WALLTIME     default 01:00:00 (the debug-scaling maximum)
+#   GPU_AWARE=1  GPU-aware MPI build;  FORCE=1  rerun setups that already have a TIMING line
+#   INTERACTIVE=1  run the selected jobs' setups directly inside an interactive allocation (qsub -I), no qsub
+#   DRYRUN=1     print the qsub lines only
 set -e
 MACH=$1; shift || true
+ONLY="$*"
 case ${MACH} in
-  polaris) GPN=4;  MX=${MAXNODES:-10}; SEL=":system=polaris"; FS=home:eagle;;
-  aurora)  GPN=12; MX=${MAXNODES:-31}; SEL="";               FS=home:flare;;
-  *) echo "usage: $0 polaris|aurora <nodes ...|all>"; exit 1;;
+  polaris) GPN=4;  SEL=":system=polaris"; FS=home:eagle; BUCKET=${BUCKET:-10};;
+  aurora)  GPN=12; SEL="";               FS=home:flare; BUCKET=${BUCKET:-16};;
+  *) echo "usage: $0 polaris|aurora [job ...]"; exit 1;;
 esac
-Q=${QUEUE:-debug-scaling}
 D=paperSetup/scaling/${MACH}
 [ -x ./mpsMain ] || echo "warning: ./mpsMain not found (run from solvers/mps after building)"
 
-nodes_of () {  # setup -> node count
-  local P=$(basename $1 | sed -E 's/.*P([0-9]+)Hex3D.rc/\1/'); echo $(( (P + GPN - 1) / GPN ))
-}
-ALL=$(ls ${D}/${GROUP:-*}/setup*${SIZE:-}P*Hex3D.rc 2>/dev/null | sort -V)
-LIST=$*; [ "${LIST}" = all ] || [ -z "${LIST}" ] && LIST=$(for f in ${ALL}; do nodes_of $f; done | sort -n -u)
+nodes_of () { local P=$(basename $1 | sed -E 's/.*P([0-9]+)Hex3D.rc/\1/'); echo $(( (P + GPN - 1) / GPN )); }
 
-for N in ${LIST}; do
-  S=""; for f in ${ALL}; do [ $(nodes_of $f) = ${N} ] && S="${S:+$S:}$f"; done
-  [ -z "$S" ] && { echo "no setups for ${N} node(s)"; continue; }
-  if [ ${N} -gt ${MX} ]; then echo "skip ${N} nodes: above MAXNODES=${MX} (debug-scaling limit)"; continue; fi
-  CMD="qsub -A ${ACCOUNT:-stabCNS} -q ${Q} -l select=${N}${SEL} -l walltime=${WALLTIME:-01:00:00} -l filesystems=${FS}
-       -N sc_${MACH:0:3}_n${N} -v MACHINE=${MACH},SETUPS=${S},GPU_AWARE=${GPU_AWARE:-0},FORCE=${FORCE:-0}
-       paperSetup/scaling/pbs_scaling.sh"
-  echo "${N} node(s), $(echo $S | tr ':' '\n' | wc -l) setups: "$CMD
-  [ "${DRYRUN:-0}" = 1 ] || $CMD
+# jobs: "<name> <nodes> <setup:setup:...>"
+JOBS=()
+for g in strong weak; do
+  for H in $(ls ${D}/${g}/*.rc 2>/dev/null | sed -E 's/.*(H[0-9]+)P.*/\1/' | sort -u -V); do
+    small=""; mx=0; large=()
+    for f in $(ls ${D}/${g}/setup*${H}P*Hex3D.rc | sort -V); do
+      n=$(nodes_of $f)
+      if [ $n -le ${BUCKET} ]; then small="${small:+$small:}$f"; [ $n -gt $mx ] && mx=$n; else large+=("$n $f"); fi
+    done
+    [ -n "$small" ] && JOBS+=("${g}-${H} ${mx} ${small}")
+    for e in "${large[@]}"; do JOBS+=("${g}-${H}-n${e%% *} ${e%% *} ${e#* }"); done
+  done
 done
+
+for j in "${JOBS[@]}"; do
+  set -- $j; NAME=$1; N=$2; S=$3
+  if [ -n "${ONLY}" ] && ! [[ " ${ONLY} " == *" ${NAME} "* || " ${ONLY} " == *" ${NAME%-n*} "* ]]; then continue; fi
+  NS=$(echo $S | tr ':' '\n' | wc -l)
+  Q=${QUEUE:-debug-scaling}; [ ${MACH} = aurora ] && [ ${N} -lt 2 ] && Q=${QUEUE:-debug}
+  if [ "${LIST:-0}" = 1 ]; then printf "%-16s %4d nodes  %2d setups  queue %s\n" ${NAME} ${N} ${NS} ${Q}; continue; fi
+  if [ "${INTERACTIVE:-0}" = 1 ]; then
+    echo "== ${NAME}: ${NS} setups, interactive"
+    [ "${DRYRUN:-0}" = 1 ] || PBS_O_WORKDIR=$PWD MACHINE=${MACH} SETUPS=${S} GPU_AWARE=${GPU_AWARE:-0} FORCE=${FORCE:-0} \
+      bash paperSetup/scaling/pbs_scaling.sh
+    continue
+  fi
+  BLOCK="-W block=true"; [ "${CHAIN:-1}" = 0 ] && BLOCK=""
+  CMD="qsub ${BLOCK} -A ${ACCOUNT:-stabCNS} -q ${Q} -l select=${N}${SEL} -l walltime=${WALLTIME:-01:00:00}
+       -l filesystems=${FS} -N sc_${MACH:0:3}_${NAME} -v MACHINE=${MACH},SETUPS=${S},GPU_AWARE=${GPU_AWARE:-0},FORCE=${FORCE:-0}
+       paperSetup/scaling/pbs_scaling.sh"
+  echo "$(date '+%F %T') ${NAME}: ${N} node(s), ${NS} setups, queue ${Q}"
+  if [ "${DRYRUN:-0}" = 1 ]; then echo "  "$CMD; continue; fi
+  $CMD || echo "  job ${NAME} ended with status $? (continuing)"
+done
+echo "$(date '+%F %T') all jobs done"
