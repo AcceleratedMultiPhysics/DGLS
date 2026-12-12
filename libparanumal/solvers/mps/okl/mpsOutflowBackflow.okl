@@ -1,0 +1,50 @@
+/*
+  Backflow stabilization of the open (outflow, flag 3) boundary.
+
+  The outflow boundary is "do nothing": p = 0 and du/dn = 0. Where the flow enters through it (u.n < 0) the
+  advective energy flux (1/2)|u|^2 u.n brings energy in that nothing removes, and the inflowing velocity is not
+  controlled (classic backflow instability). The traction is changed to
+
+      (1/rho)(-p n + mu du/dn) = beta (u.n)_- u,      (u.n)_- = min(u.n, 0),
+
+  (Bazilevs et al. 2009, Esmaily Moghadam et al. 2011, in kinematic form: rho cancels). The boundary work
+  -beta |u.n|_- |u|^2 removes the inflow energy flux for beta >= 1/2 and is zero where the flow leaves (u.n >= 0),
+  so the outflow is unchanged. Explicit: the lifted face term is added to the velocity forcing V with the extrapolated
+  velocity U (the term scales like advection, not like the viscous operator).
+
+  Loops over the volume nodes and their faces (no write conflicts at edge and corner nodes); quads and hexes, through
+  vmapM, so any face node ordering.
+*/
+
+@kernel void mpsOutflowBackflow(const dlong Nelements,
+                                const dfloat beta,
+                                @restrict const int    *EToB,
+                                @restrict const dlong  *vmapM,
+                                @restrict const dfloat *sgeo,
+                                @restrict const dfloat *U,
+                                @restrict dfloat *V){
+  for(dlong e=0;e<Nelements;++e;@outer(0)){
+    for(int n=0;n<p_Np;++n;@inner(0)){
+      dfloat dV[p_NVfields];
+      for (int c=0;c<p_NVfields;++c) dV[c] = 0;
+      const dlong idv = e*p_Np + n;
+      for (int f=0;f<p_Nfaces;++f) {
+        if (EToB[f+p_Nfaces*e]!=3) continue;
+        for (int fn=0;fn<p_Nfp;++fn) {
+          const dlong sk = e*p_Nfp*p_Nfaces + f*p_Nfp + fn;
+          if (vmapM[sk]!=idv) continue;
+          const dfloat sc = sgeo[sk*p_Nsgeo+p_WIJID]*sgeo[sk*p_Nsgeo+p_SJID];
+          dfloat un = 0, u[p_NVfields];
+          for (int c=0;c<p_NVfields;++c) u[c] = U[e*p_Np*p_NVfields + c*p_Np + n];
+          un += sgeo[sk*p_Nsgeo+p_NXID]*u[0] + sgeo[sk*p_Nsgeo+p_NYID]*u[1];
+#if p_NVfields==3
+          un += sgeo[sk*p_Nsgeo+p_NZID]*u[2];
+#endif
+          if (un < 0)
+            for (int c=0;c<p_NVfields;++c) dV[c] += sc*beta*un*u[c];
+        }
+      }
+      for (int c=0;c<p_NVfields;++c) V[e*p_Np*p_NVfields + c*p_Np + n] += dV[c];
+    }
+  }
+}
