@@ -25,6 +25,7 @@ SOFTWARE.
 */
 
 #include "mps.hpp"
+#include "mpsProfile.hpp"
 
 // fill o_U with the prescribed velocity field at time T, including halo
 void mps_t::SetVelocity(const dfloat T){
@@ -72,6 +73,7 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
     deviceMemory<dfloat> U1 = o_Uhist + ((flowShift+1)%3)*NU;
     const dfloat c1 = (flowStep > 0) ? -theta : 0.0;
     combine3Kernel(NU, 1.0 - c1, U0, c1, U1, 0.0, U1, o_U);
+    MPS_PROF("ls: stage velocity");
   } else {
     velocityFieldKernel(mesh.Nelements,
                         T,
@@ -83,13 +85,19 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
   if (bandEnabled && bandTaper)
     bandTaperKernel(NbandElements, o_bandElements, taperStart, taperEnd,
                     bandLayers, o_elementLayer, o_Phi, o_U);
-  vTraceHalo.Exchange(o_U, 1);
+  // the flow velocity history has valid trace halos (exchanged once per flow step in FlowStep), so the combination
+  // above is already correct on the halo; a prescribed or tapered velocity (local elements only) is exchanged here
+  if (!(twoPhase && levelSetMotion==2) || (bandEnabled && bandTaper))
+    vTraceHalo.Exchange(o_U, 1);
+  MPS_PROF("ls: velocity exchange");
 
   // a priori marking at every stage
   MarkElements(o_Phi);
+  MPS_PROF("ls: marking (detector)");
 
   // phi on neighbor faces is needed for the subcell slopes
   phiTraceHalo.Exchange(o_Phi, 1);
+  MPS_PROF("ls: phi exchange");
 
   // reconstructed subcell edge states (nodal copy in unmarked elements)
   levelSetReconstructKernel(NbandElements,
@@ -101,6 +109,7 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
                             o_elementLayer,
                             o_Phi,
                             o_phiEdge);
+  MPS_PROF("ls: subcell reconstruction");
 
   edgeTraceHalo.ExchangeStart(o_phiEdge, 1);
 
@@ -118,6 +127,7 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
                        o_RHS);
 
   edgeTraceHalo.ExchangeFinish(o_phiEdge, 1);
+  MPS_PROF("ls: volume kernel + edge exchange");
 
   levelSetSurfaceKernel(NbandElements,
                         o_bandElements,
@@ -152,6 +162,7 @@ void mps_t::Step(const dfloat time, const dfloat _dt){
 
     levelSetUpdateKernel(NbandElements, o_bandElements, _dt, rka[rk], rkb[rk],
                          o_rhsPhi, o_resPhi, o_phi);
+    MPS_PROF("ls: surface kernel + RK update");
   }
 }
 

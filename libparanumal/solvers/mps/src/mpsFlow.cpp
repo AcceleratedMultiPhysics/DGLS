@@ -25,6 +25,7 @@ SOFTWARE.
 */
 
 #include "mps.hpp"
+#include "mpsProfile.hpp"
 #include <sstream>
 #include <unordered_map>
 #include <vector>
@@ -592,10 +593,12 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   deviceMemory<dfloat> N2 = o_Nhist + ((flowShift+2)%3)*NU;
 
   // advection: explicit EXT (N^{n-i} histories) or OIFS subcycling (u~_i in the BDF sum, no N term)
+  MPS_PROF("other");
   if (advectionSubcycles > 0)
     SubcycleAdvection(time, _dt, order);
   else
     flow.Advection(1.0, U0, 0.0, N0, time);
+  MPS_PROF("flow: advection");
   const dlong NUs = NU;
   deviceMemory<dfloat> B0 = (advectionSubcycles > 0) ? o_Usub + 0*NUs : U0;
   deviceMemory<dfloat> B1 = (advectionSubcycles > 0) ? o_Usub + 1*NUs : U1;
@@ -606,10 +609,12 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
   // extrapolated velocity and the explicit viscous remainder at t^{n+1}
   combine3Kernel(NU, a[0], U0, a[1], U1, a[2], U2, o_Utilde);
+  MPS_PROF("flow: extrapolation");
   if (explicitViscous)
     ViscousRemainder(o_Utilde, o_Visc, T);
   else
     platform.linAlg().set(NU, (dfloat)0.0, o_Visc);
+  MPS_PROF("flow: viscous remainder");
   // outflow traction beta (u.n)_- u (extrapolated u), lifted into the explicit forcing
   if (outflowBackflowBeta > 0.0)
     outflowBackflowKernel(mesh.Nelements, outflowBackflowBeta, mesh.o_EToB, mesh.o_vmapM, mesh.o_sgeo, o_Utilde, o_Visc);
@@ -636,7 +641,9 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
     // p~ from the previous pass
     if (pass>0) o_pTilde.copyFrom(o_Pnew);
+    MPS_PROF("other");
     flow.Gradient(1.0, o_pTilde, 0.0, o_GP, T);
+    MPS_PROF("flow: pressure gradient");
 
     flowRhsKernel(mesh.Nelements, _dt, b[1], b[2], b[3], ea0, ea1, ea2,
                   B0, B1, B2, N0, N1, N2,
@@ -645,15 +652,19 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
     // velocity Helmholtz with the constant nu0 of the ins solver
     if (pass==0) o_Ustar.copyFrom(o_Utilde);
+    MPS_PROF("flow: rhs");
     flow.VelocitySolve(o_Ustar, o_flowRhs, gamma, T);
+    MPS_PROF("flow: velocity solves");
     NiterU = flow.NiterU; NiterV = flow.NiterV; if (mesh.dim==3) NiterW = flow.NiterW;
     // implicit variable viscosity: correct U* from the explicit V(u~) to V(U*)
     if (viscousImplicit) ImplicitViscousSolve(o_Ustar, gamma, T);
     if (audit && pass==0) { auditMax("U*", o_Ustar, 1.0, false, nullptr); o_aPrev.copyFrom(o_Ustar, NU); }
 
     // constant coefficient pressure (increment) solve: -Lap p = -(gamma rho0) div U*
+    MPS_PROF("other");
     flow.Divergence(-1.0, o_Ustar, 0.0, o_rhsP, T);
     o_Pnew.copyFrom(o_pTilde);
+    MPS_PROF("flow: divergence");
     if (pressureVariable) {
       // -div((1/rho) grad dp) = -gamma div U*: mass weighted local rhs, gather, solve
       const dlong Nloc = mesh.Nelements*mesh.Np;
@@ -676,6 +687,7 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
       flow.PressureSolve(o_Pnew, o_rhsP, c, T);
     if (!pressureVariable) NiterP = flow.NiterP;
     NpressureIters = pass+1;
+    MPS_PROF("flow: pressure solve");
 
     if (maxPasses > 1) {
       const dlong Nloc = mesh.Nelements*mesh.Np;
@@ -702,7 +714,9 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     combine3Kernel(Ntot, pressureRelaxation, o_Pnew, 1.0 - pressureRelaxation, o_pTilde, 0.0, o_pTilde, o_Pnew);
 
   // divergence and continuity penalty of the projected velocity (ins option; on by default with IPDG velocity)
+  MPS_PROF("flow: projection");
   flow.PenaltyStep(o_Ustar, _dt);
+  MPS_PROF("flow: div/continuity penalty");
   if (audit) { auditMax("dpen", o_Ustar, 1.0, false, &o_aPrev); o_aPrev.copyFrom(o_Ustar, NU); }
 
   // modal filter of the new velocity (spectral-vanishing-viscosity-like stabilization)
@@ -714,8 +728,13 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   }
 
   // rotate histories: U^{n+1} goes to the slot of U^{n-2}
+  MPS_PROF("other");
   U2.copyFrom(o_Ustar, NU);
+  // the history keeps valid trace halos: the level set stage velocity is a combination of U^n and U^{n-1} over the
+  // halo too, so it needs no exchange of its own (one exchange per step instead of one per level set stage)
+  flow.vTraceHalo.Exchange(U2, 1);
   flowShift = (flowShift+2)%3;
+  MPS_PROF("flow: history + velocity exchange");
   flow.o_u.copyFrom(o_Ustar, NU);
   o_pPrev.copyFrom(flow.o_p);
   flow.o_p.copyFrom(o_Pnew);
@@ -740,6 +759,7 @@ void mps_t::RunFlow(){
   flow.initialConditionKernel(mesh.Nelements, startTime, mesh.o_x, mesh.o_y, mesh.o_z,
                               nu0, flow.o_u, flow.o_p);
   const dlong NU = (mesh.Nelements+mesh.totalHaloPairs)*mesh.Np*NVfields;
+  flow.vTraceHalo.Exchange(flow.o_u, 1);            // valid trace halos in the history (see FlowStep)
   for (int i=0;i<3;++i) (o_Uhist + i*NU).copyFrom(flow.o_u, NU);
   o_pPrev.copyFrom(flow.o_p);
 
@@ -747,6 +767,8 @@ void mps_t::RunFlow(){
   // above (RESTART LEVEL SET INITIAL, e.g. bubbles added to a single-phase flow)
   int restartStep = 0;
   const bool restarted = ReadCheckpoint(startTime, restartStep);
+  if (restarted)                                     // checkpoints of older versions may carry stale halos
+    for (int i=0;i<3;++i) { deviceMemory<dfloat> Ui = o_Uhist + i*NU; flow.vTraceHalo.Exchange(Ui, 1); }
   if (restarted && !settings.compareSetting("RESTART LEVEL SET", "INITIAL") && !restoredBand) {
     BandBuild(true);
     MarkElements(o_phi);
@@ -842,6 +864,7 @@ void mps_t::RunFlow(){
     const bool timed = timing && (tstep >= timingWarmup);
     if (timed && Ntimed == 0) NreinitsT0 = Nreinits;
     if (timed) tA = syncClock();
+    mpsprof::active() = timed; mpsprof::last() = tA;
 
     // level set first, then properties at t^{n+1}, then the flow (Saini et al., Alg. 1)
     if (levelSetMotion == 2) {
@@ -860,19 +883,25 @@ void mps_t::RunFlow(){
         contactAngleKernel(NbandElements, o_bandElements, o_elementLayer, mesh.o_EToB, mesh.o_vgeo,
                            mesh.o_sgeo, mesh.o_D, o_gllz, cosContactAngle,
                            (dfloat)sin(contactAngle*M_PI/180.0), o_phi);
+      MPS_PROF("ls: wall reinit/contact angle");
       UpdateProperties(time + flowDt);
+      MPS_PROF("properties (rho, mu, grad mu, surface force)");
     } else if (levelSetMotion == 0) {
       LIBP_ABORT("mps: use LEVEL SET MOTION STATIC or FLOW with TWO PHASE FLOW", true);
     }
 
     if (timed) tB = syncClock();
+    if (timed && mpsprof::active()) { mpsprof::acc()["(barrier wait)"] += tB - mpsprof::last(); mpsprof::last() = tB; }
 
     FlowStep(time, flowDt);
     time += flowDt;
     tstep++;
 
     if (timed) {
+      MPS_PROF("other");
       const double tC = syncClock();
+      if (mpsprof::active()) mpsprof::acc()["(barrier wait)"] += tC - mpsprof::last();
+      mpsprof::active() = false;
       tLevelSet += tB - tA;
       tFlow += tC - tB;
       hlong nb = NbandElements;
@@ -942,6 +971,19 @@ void mps_t::RunFlow(){
              "itU %.2f itV %.2f itW %.2f\n", mesh.size, (long long)Kg, mesh.N, Ntimed, (tLevelSet + tFlow)/n,
              tLevelSet/n, tFlow/n, sumBand/n, sumP/n, sumU/n, sumV/n, sumW/n);
     }
+    // section times per step (MPS_PROFILE): rank 0 and the maximum over the ranks
+    if (mpsprof::enabled() && Ntimed > 0) {
+      int nk = (int)mpsprof::acc().size(), nkMin = nk, nkMax = nk;
+      comm.Allreduce(nkMin, Comm::Min); comm.Allreduce(nkMax, Comm::Max);
+      if (mesh.rank==0) printf("PROFILE per step (s): section, rank 0, max over ranks, share of rank 0 step\n");
+      double tot = 0.0;
+      for (auto& kv : mpsprof::acc()) tot += kv.second;
+      for (auto& kv : mpsprof::acc()) {
+        double v = kv.second/Ntimed, vmax = v;
+        if (nkMin == nkMax) comm.Allreduce(vmax, Comm::Max);
+        if (mesh.rank==0) printf("PROFILE %-46s %.4e %.4e %5.1f%%\n", kv.first.c_str(), v, vmax, 100.0*kv.second/tot);
+      }
+    }
   }
 }
 
@@ -958,7 +1000,9 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
   settings.getSetting("CFL NUMBER", cfl);
   settings.getSetting("LEVEL SET CFL NUMBER", lsCfl);
   if (lsCfl > 0.0) cfl = lsCfl;
+  MPS_PROF("other");
   dfloat vmax = flow.MaxWaveSpeed(flow.o_u, t0);
+  MPS_PROF("ls: max wave speed");
   dfloat dtLS = (vmax > 0.0) ? cfl/(vmax*(mesh.N+1.)*(mesh.N+1.)) : _dt;
   NlsSubsteps = std::max(1, (int)ceil(_dt/dtLS - 1e-12));
   if (NlsSubsteps > 10 && mesh.rank==0)
@@ -972,6 +1016,7 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
   for (int s=0;s<NlsSubsteps;++s) {
     Step(t0 + s*h, h);
     BandCheck();
+    MPS_PROF("ls: band check/rebuild");
   }
 
   if (reinitEnabled) {
@@ -983,6 +1028,7 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
       BandCheck();
     }
   }
+  MPS_PROF("ls: reinit trigger/reinit");
 }
 
 // A q = -div((1/rho) grad q) on the gathered C0 space (cf. elliptic_t::Operator)

@@ -10,6 +10,16 @@ problem sizes set by the GPU memory of this solver. The test case is the 3D Rayl
 
 `BOX RANKS Z 1` gives a lateral process grid P = Px × Py, in which every rank owns full vertical columns.
 
+## Pressure multigrid: V-cycle
+
+The scaling setups use `PRESSURE PARALMOND CYCLE VCYCLE`; the other runs in the paper keep the K-cycle. The K-cycle's inner
+products and nested cycles on the small coarse AMG levels dominated the pressure solve on several ranks. In a laptop test with
+4 ranks and `MPS_PROFILE=1`, the pressure solve went from 0.147 to 0.085 s per step with the same iteration count.
+Logs from before 2026-12-12 (K-cycle) must be rerun with `FORCE=1`.
+
+`MPS_PROFILE=1` in the environment of a timing run prints `PROFILE` lines after the TIMING line: the time per step of each
+part of the step, for rank 0 and the maximum over ranks.
+
 ## What is timed
 
 Each run takes `TIMING WARMUP STEPS` = 20 untimed steps, then `TIMING STEPS` = 100 timed steps, and then ends. `FINAL TIME`

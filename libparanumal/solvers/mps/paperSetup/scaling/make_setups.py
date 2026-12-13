@@ -81,6 +81,10 @@ base.update({'DATA FILE': 'data/mpsRayleighTaylor3D.h', 'MESH FILE': 'BOX', 'MES
              'PRESSURE SOLVER': 'SPLIT', 'PRESSURE ITERATIONS': '1',
              'VELOCITY DISCRETIZATION': 'IPDG', 'PRESSURE DISCRETIZATION': 'IPDG',
              'BOX BOUNDARY FLAG': '1', 'BOX PERIODIC': 'XY', 'BOX RANKS Z': '1', 'BOX DIMZ': '4',
+             # V-cycle on the algebraic (parAlmond) levels of the pressure multigrid: the K-cycle's inner products and
+             # nested cycles on the tiny coarse levels dominated the multi-rank pressure solve (4 ranks, same iterations:
+             # 0.147 -> 0.085 s per step, MPS_PROFILE, 2026-12-12); the other runs of the paper keep the K-cycle
+             'PRESSURE PARALMOND CYCLE': 'VCYCLE',
              # timing only, no I/O
              'TIMING STEPS': str(args.steps), 'TIMING WARMUP STEPS': str(args.warmup),
              'FINAL TIME': '100', 'OUTPUT INTERVAL': '100', 'OUTPUT TO FILE': 'FALSE', 'OUTPUT INTERFACE': 'FALSE'})
