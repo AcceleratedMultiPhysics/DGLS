@@ -8,7 +8,8 @@
 # Logs: runs/scaling/<machine>/<group>/<name>/<name>.log (+ .time with the bash wall time of the whole run).
 #
 # Variables (qsub -v): MACHINE (polaris|aurora), SETUPS (colon-separated rc files), GPU_AWARE (1: GPU-aware MPI),
-# GPU_BIND (aurora: flat (default) | compact), FORCE (1: rerun finished setups).
+# GPU_BIND (aurora: flat (default) | compact), NUMA_BIND (polaris: 1 (default) rank next to its GPU | 0 old binding),
+# FORCE (1: rerun finished setups).
 #PBS -l place=scatter
 #PBS -j oe
 
@@ -26,7 +27,11 @@ case ${MACHINE} in
     # load the modules mpsMain was built with, e.g.
     # module use /soft/modulefiles; module load PrgEnv-gnu cudatoolkit-standalone
     [ "${GPU_AWARE:-0}" = 1 ] && export MPICH_GPU_SUPPORT_ENABLED=1
-    BIND="--depth 8 --cpu-bind depth"
+    # rank r -> cores next to GPU r. libParanumal gives local rank r device r, but on Polaris GPU r is attached to NUMA
+    # domain 3-r (ALCF device affinity table: GPU0 cores 24-31, GPU1 16-23, GPU2 8-15, GPU3 0-7), so "--depth 8
+    # --cpu-bind depth" (rank 0 on cores 0-7) put every rank on the NUMA domain farthest from its GPU, and every
+    # host-staged halo copy crossed the socket fabric (runs before 2026-12-13). NUMA_BIND=0 restores the old binding.
+    if [ "${NUMA_BIND:-1}" = 1 ]; then BIND="--cpu-bind list:24-31:16-23:8-15:0-7"; else BIND="--depth 8 --cpu-bind depth"; fi
     ;;
   aurora)
     GPN=12

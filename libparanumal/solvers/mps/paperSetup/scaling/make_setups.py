@@ -43,6 +43,11 @@ MACHINES = {
                 (1, 2, 6, 12, 24, 48, 96, 192, 384, 768, 1536)),
 }
 KB_PER_ELEMENT = 270.0
+# load sweep: elements per GPU from 2k to the memory limit (one cell of h = 1/n per rank, K0 = 4 n^3), at fixed rank counts
+# (1 GPU, 1 node, 2 nodes): throughput per GPU against the load per GPU shows where a GPU is fully used and what the
+# halo exchanges cost at each load
+LOAD_SIZES = (8, 10, 13, 16, 20, 24, 28, 30)
+LOAD_RANKS = {'polaris': (1, 4, 8), 'aurora': (1, 12, 24)}
 
 
 def load(f):
@@ -66,6 +71,7 @@ ap.add_argument('--model', help='THREAD MODEL override (e.g. OpenCL on Aurora in
 ap.add_argument('--steps', type=int, default=100, help='TIMING STEPS (timed)')
 ap.add_argument('--warmup', type=int, default=20, help='TIMING WARMUP STEPS (untimed)')
 ap.add_argument('--memfrac', type=float, default=0.6, help='largest fraction of the GPU memory per rank')
+ap.add_argument('--loadmemfrac', type=float, default=0.8, help='the same for the load sweep')
 args = ap.parse_args()
 
 base = load(f'{M}/setups/setupRayleighTaylorSainiH25N4Hex3D.rc')
@@ -114,7 +120,7 @@ for mach in args.machines:
     model, gpn, gb, ssizes, snodes, wsizes, wranks = MACHINES[mach]
     model = args.model or model
     kmax = args.memfrac * gb * 1e6 / KB_PER_ELEMENT            # largest elements per rank
-    for g in ('strong', 'weak'):                               # fresh lists
+    for g in ('strong', 'weak', 'load'):                       # fresh lists
         d = f'{here}/{mach}/{g}'
         if os.path.isdir(d):
             for f in os.listdir(d):
@@ -140,6 +146,18 @@ for mach in args.machines:
                   f'{mach}, weak scaling, h = 1/{n}, {a} x {b} cells, {K0 * P} elements, {P} ranks '
                   f'({K0} elements = one cell per rank)')
             table.append((mach, 'weak', n, P, -(-P // gpn), K0 * P, K0))
+
+    kload = args.loadmemfrac * gb * 1e6 / KB_PER_ELEMENT
+    for n in LOAD_SIZES:
+        K0 = 4 * n ** 3
+        if K0 > kload:
+            print(f'skip load h=1/{n} on {mach}: {K0} elements per rank exceed the memory limit'); continue
+        for P in LOAD_RANKS[mach]:
+            a, b = factor2(P)
+            write(f'{mach}/load', f'Load{mach.capitalize()}H{n}P{P}', {**box(a, b, n), 'THREAD MODEL': model},
+                  f'{mach}, load sweep, h = 1/{n}, {a} x {b} cells, {K0 * P} elements, {P} ranks '
+                  f'({K0} elements = one cell per rank)')
+            table.append((mach, 'load', n, P, -(-P // gpn), K0 * P, K0))
 
 # local check (laptop): a two-rank weak run at h = 1/8 (2 cells) and a one-rank strong run, a few steps
 write('local', 'LocalWeakH8P2', {**box(2, 1, 8), 'THREAD MODEL': 'CUDA', 'TIMING STEPS': '10', 'TIMING WARMUP STEPS': '5'},

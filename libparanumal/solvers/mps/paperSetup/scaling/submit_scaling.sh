@@ -9,7 +9,8 @@
 #   paperSetup/scaling/submit_scaling.sh polaris strong-H48 weak-H24    # only these jobs
 #   LIST=1 paperSetup/scaling/submit_scaling.sh aurora                  # show the jobs (nodes, setups, queue) and stop
 #
-# Jobs: one per group and size (strong-H32, strong-H48, ..., weak-H16, ...). A job asks for the largest node count of its
+# Jobs: one per group and size (strong-H32, strong-H48, ..., weak-H16, ...), and one per rank count for the load sweep
+# (load-P1, load-P4, load-P8). A job asks for the largest node count of its
 # setups and runs them in order of P; mpiexec puts a run with fewer ranks on the first nodes of the job. Node counts above
 # BUCKET (Aurora 16) get a job of their own (e.g. weak-H24-n64), so large allocations are not held during the small runs.
 # Queues (ALCF user guide): Polaris debug-scaling 1-10 nodes; Aurora debug-scaling 2-256 nodes, debug 1-2 nodes; 1 h max.
@@ -21,6 +22,7 @@
 #   WALLTIME     default 01:00:00 (the debug-scaling maximum)
 #   GPU_AWARE=1  GPU-aware MPI build;  FORCE=1  rerun setups that already have a TIMING line
 #   INTERACTIVE=1  run the selected jobs' setups directly inside an interactive allocation (qsub -I), no qsub
+#   MPS_PROFILE=1  section times of the step in every log (PROFILE lines; adds a device sync per section)
 #   DRYRUN=1     print the qsub lines only
 set -e
 MACH=$1; shift || true
@@ -48,6 +50,11 @@ for g in strong weak; do
     for e in "${large[@]}"; do JOBS+=("${g}-${H}-n${e%% *} ${e%% *} ${e#* }"); done
   done
 done
+# load sweep: one job per rank count (all sizes), smallest load first
+for P in $(ls ${D}/load/*.rc 2>/dev/null | sed -E 's/.*P([0-9]+)Hex3D.rc/\1/' | sort -u -n); do
+  S=$(ls ${D}/load/setup*P${P}Hex3D.rc | sort -V | tr '\n' ':' | sed 's/:$//')
+  JOBS+=("load-P${P} $(( (P + GPN - 1) / GPN )) ${S}")
+done
 
 for j in "${JOBS[@]}"; do
   set -- $j; NAME=$1; N=$2; S=$3
@@ -63,7 +70,7 @@ for j in "${JOBS[@]}"; do
   fi
   BLOCK="-W block=true"; [ "${CHAIN:-1}" = 0 ] && BLOCK=""
   CMD="qsub ${BLOCK} -A ${ACCOUNT:-stabCNS} -q ${Q} -l select=${N}${SEL} -l walltime=${WALLTIME:-01:00:00}
-       -l filesystems=${FS} -N sc_${MACH:0:3}_${NAME} -v MACHINE=${MACH},SETUPS=${S},GPU_AWARE=${GPU_AWARE:-0},FORCE=${FORCE:-0}
+       -l filesystems=${FS} -N sc_${MACH:0:3}_${NAME} -v MACHINE=${MACH},SETUPS=${S},GPU_AWARE=${GPU_AWARE:-0},FORCE=${FORCE:-0}${MPS_PROFILE:+,MPS_PROFILE=1}${NUMA_BIND:+,NUMA_BIND=${NUMA_BIND}}
        paperSetup/scaling/pbs_scaling.sh"
   echo "$(date '+%F %T') ${NAME}: ${N} node(s), ${NS} setups, queue ${Q}"
   if [ "${DRYRUN:-0}" = 1 ]; then echo "  "$CMD; continue; fi

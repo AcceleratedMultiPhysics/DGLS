@@ -20,6 +20,15 @@ Logs from before 2026-12-12 (K-cycle) must be rerun with `FORCE=1`.
 `MPS_PROFILE=1` in the environment of a timing run prints `PROFILE` lines after the TIMING line: the time per step of each
 part of the step, for rank 0 and the maximum over ranks.
 
+## Load sweep (`load` group)
+
+One cell of h = 1/n per rank (n = 8, 10, 13, 16, 20, 24, 28, 30, i.e. 2 048 to 108 000 elements, 0.26 to 13.5 million
+nodal points per GPU), on 1 GPU, 1 node and 2 nodes (Polaris: P = 1, 4, 8; Aurora: P = 1, 12, 24). These runs show where one
+GPU is fully used and how much the halo exchanges cost at each load. `plot_scaling.py` plots the throughput per GPU and the
+efficiency T(1)/T(P) at equal load against the nodal points per GPU. Jobs: `load-P1`, `load-P4`, `load-P8`, 7–8 runs each:
+
+    paperSetup/scaling/submit_scaling.sh polaris load-P1 load-P4 load-P8
+
 ## What is timed
 
 Each run takes `TIMING WARMUP STEPS` = 20 untimed steps, then `TIMING STEPS` = 100 timed steps, and then ends. `FINAL TIME`
@@ -93,7 +102,7 @@ Polaris:
     cd <path>/solvers/mps; module ...
     export OCCA_CACHE_DIR=$PWD/.occa_polaris
     mkdir -p runs/scaling/polaris/strong/strongpolarish32p4
-    mpiexec -n 4 --ppn 4 --depth 8 --cpu-bind depth ./mpsMain paperSetup/scaling/polaris/strong/setupStrongPolarisH32P4Hex3D.rc
+    mpiexec -n 4 --ppn 4 --cpu-bind list:24-31:16-23:8-15:0-7 ./mpsMain paperSetup/scaling/polaris/strong/setupStrongPolarisH32P4Hex3D.rc
 
 Aurora:
 
@@ -107,8 +116,11 @@ Aurora:
 
 ### Ranks, cores and GPUs
 
-**Polaris:** 4 ranks per node, `--depth 8 --cpu-bind depth`. libParanumal gives local rank r GPU r, so no affinity wrapper
-is used.
+**Polaris:** 4 ranks per node, `--cpu-bind list:24-31:16-23:8-15:0-7`. libParanumal gives local rank r GPU r, and on
+Polaris GPU r is attached to the cores of NUMA domain 3−r (GPU0: cores 24–31, …, GPU3: cores 0–7; ALCF device affinity
+table). The list therefore puts each rank next to its GPU. The earlier `--depth 8 --cpu-bind depth` placed every rank on the
+NUMA domain farthest from its GPU, so every host-staged halo copy crossed domains. `NUMA_BIND=0` restores the old binding for
+comparison.
 
 **Aurora:** 12 ranks per node, one per GPU tile.
 
