@@ -100,6 +100,9 @@ timing = {'TIMING STEPS': str(args.steps), 'TIMING WARMUP STEPS': str(args.warmu
 for n in (16, 32, 64):
     write('contour', f'RT3DContourH{n}', {**box(1, 1, n), 'FINAL TIME': '4.0', 'OUTPUT INTERVAL': '0.1'},
           f'h = 1/{n}, {4 * n ** 3} elements, to t = 4')
+# h = 1/32 at N = 3 (64 nodes per element instead of 125: about 18 GB instead of 35 GB)
+write('contour', 'RT3DContourH32N3', {**box(1, 1, 32), 'POLYNOMIAL DEGREE': '3', 'FINAL TIME': '4.0',
+      'OUTPUT INTERVAL': '0.1'}, 'h = 1/32, N = 3, 131072 elements, to t = 4')
 # strong scaling: one cell at h = 1/n; smallest P by the memory (40 GB), largest with 2 x 2 element columns per rank
 PMIN = {16: 1, 32: 2, 64: 16}
 for n in (16, 32, 64):
