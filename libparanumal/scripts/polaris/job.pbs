@@ -1,0 +1,47 @@
+#!/bin/bash
+# Polaris job: one setup, one MPI rank per GPU (4 per node). Submit from the solver directory:
+#
+#   cd solvers/mps
+#   qsub -v SETUP=setups/setupRisingBubbleTC1Hex3D.rc ../../scripts/polaris/job.pbs
+#   qsub -v SETUP=setups/setupDamBreakObstacleHex3D.rc,NRANKS=8 -l select=2:system=polaris -q prod \
+#        -l walltime=06:00:00 ../../scripts/polaris/job.pbs
+#
+# Variables (qsub -v): SETUP (required), NRANKS (default 4 per node).
+# Queues: debug (1-2 nodes, 1 h), debug-scaling (1-10 nodes, 1 h), prod, preemptable.
+# Run from the project file system (/eagle/<project>/...) rather than home: kernel caches and output are large.
+#
+#PBS -A stabCNS
+#PBS -q debug
+#PBS -l select=1:system=polaris
+#PBS -l place=scatter
+#PBS -l walltime=01:00:00
+#PBS -l filesystems=home:eagle
+#PBS -N mps
+#PBS -k doe
+#PBS -j oe
+
+cd ${PBS_O_WORKDIR}
+LIBP=$(cd ../.. && pwd)
+source ${LIBP}/scripts/polaris/env.sh > /dev/null
+source ${LIBP}/scripts/common.sh
+check_solver || exit 1
+: ${SETUP:?set SETUP=<setup.rc> with qsub -v}
+
+NNODES=$(wc -l < ${PBS_NODEFILE})
+NRANKS=${NRANKS:-$((4*NNODES))}
+PPN=$(( NRANKS < 4 ? NRANKS : 4 ))
+
+# libParanumal gives local rank r the device r. On Polaris GPU r sits next to cores 24-31, 16-23, 8-15, 0-7 for
+# r = 0..3 (ALCF device affinity), so each rank is bound to the cores of its own GPU.
+BIND="--cpu-bind list:24-31:16-23:8-15:0-7"
+
+export MPICH_OFI_NIC_POLICY=NUMA                         # each rank uses the network card of its NUMA domain
+export OCCA_CACHE_DIR=${OCCA_CACHE_DIR:-${PBS_O_WORKDIR}/.occa_polaris}   # compiled kernels, reused by later runs
+ulimit -c 0                                              # no core files from crashed ranks
+ulimit -s unlimited
+
+RC=$(prepare_setup ${SETUP} CUDA)
+echo "polaris: ${SETUP} on ${NRANKS} ranks, ${NNODES} node(s), ${PPN} per node"
+T0=${SECONDS}
+mpiexec -n ${NRANKS} --ppn ${PPN} ${BIND} stdbuf -oL -eL ./mpsMain ${RC}
+echo "exit $? after $((SECONDS-T0)) s"

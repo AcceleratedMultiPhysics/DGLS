@@ -1,0 +1,61 @@
+#!/bin/bash
+# Aurora job: one setup, one MPI rank per GPU tile (12 per node). Submit from the solver directory:
+#
+#   cd solvers/mps
+#   qsub -v SETUP=setups/setupRisingBubbleTC1Hex3D.rc ../../scripts/aurora/job.pbs
+#   qsub -v SETUP=setups/setupRayleighTaylorHex3D.rc,NRANKS=24 -l select=2 ../../scripts/aurora/job.pbs
+#
+# Variables (qsub -v): SETUP (required), NRANKS (default 12 per node), MODEL (DPCPP (default) or OpenCL),
+# GPU_BIND (flat (default) or compact).
+# Queues: debug (1-2 nodes, 1 h), debug-scaling (2-256 nodes, 1 h), prod.
+# Run from the project file system (/flare/<project>/...) rather than home.
+# The first run compiles every kernel with icpx -fsycl (several minutes); later runs reuse OCCA_CACHE_DIR.
+#
+#PBS -A stabCNS
+#PBS -q debug
+#PBS -l select=1
+#PBS -l place=scatter
+#PBS -l walltime=01:00:00
+#PBS -l filesystems=home:flare
+#PBS -N mps
+#PBS -k doe
+#PBS -j oe
+
+cd ${PBS_O_WORKDIR}
+LIBP=$(cd ../.. && pwd)
+source ${LIBP}/scripts/aurora/env.sh > /dev/null
+source ${LIBP}/scripts/common.sh
+check_solver || exit 1
+: ${SETUP:?set SETUP=<setup.rc> with qsub -v}
+
+NNODES=$(wc -l < ${PBS_NODEFILE})
+NRANKS=${NRANKS:-$((12*NNODES))}
+PPN=$(( NRANKS < 12 ? NRANKS : 12 ))
+MODEL=${MODEL:-DPCPP}
+
+# GPU binding. libParanumal gives local rank r the device r. FLAT makes every tile a device of its own (12 per
+# node, device 2g+t = GPU g tile t in PCI order), so no per-rank mask is needed; ONEAPI_DEVICE_SELECTOR keeps
+# only the Level Zero GPUs, so DPCPP platform 0 is the GPUs. GPU_BIND=compact uses ALCF's gpu_tile_compact.sh
+# instead (one tile visible per rank; libParanumal then prints a harmless "oversubscribing device 0" per rank).
+export ZE_ENABLE_PCI_ID_DEVICE_ORDER=1
+WRAP=
+if [ "${GPU_BIND:-flat}" = compact ]; then
+  WRAP=gpu_tile_compact.sh
+else
+  export ZE_FLAT_DEVICE_HIERARCHY=FLAT
+  [ "${MODEL}" = DPCPP ] && export ONEAPI_DEVICE_SELECTOR=level_zero:gpu
+fi
+# 8 cores per rank, ranks 0-5 on socket 0 (GPUs 0-2), 6-11 on socket 1 (GPUs 3-5); cores 0 and 52 stay with the OS
+BIND="--cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100"
+
+export MPIR_CVAR_ENABLE_GPU=0                            # halos are staged through the host (no GPU-aware MPI)
+export OCCA_CACHE_DIR=${OCCA_CACHE_DIR:-${PBS_O_WORKDIR}/.occa_aurora}
+ulimit -c 0
+
+# DPCPP: platform 0 (Level Zero). OpenCL: platform 1 is the GPU (0 is the CPU), check with `clinfo -l`.
+PLAT=0; [ "${MODEL}" = OpenCL ] && PLAT=1
+RC=$(prepare_setup ${SETUP} ${MODEL} ${PLAT})
+echo "aurora: ${SETUP} (${MODEL}) on ${NRANKS} ranks, ${NNODES} node(s), ${PPN} per node, binding ${GPU_BIND:-flat}"
+T0=${SECONDS}
+mpiexec -n ${NRANKS} --ppn ${PPN} ${BIND} ${WRAP} stdbuf -oL -eL ./mpsMain ${RC}
+echo "exit $? after $((SECONDS-T0)) s"

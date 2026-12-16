@@ -58,3 +58,7 @@ test/*.rc
 
 .vimrc
 .occa/
+
+# cluster job scripts (scripts/): setup copies and kernel caches
+.run/
+.occa_*/

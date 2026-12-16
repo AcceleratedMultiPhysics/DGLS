@@ -1,0 +1,15 @@
+# Probes of the 3D dam break with an obstacle (Kleefsman et al. 2005), coordinates in m:
+#   P name x y z               pressure at a point
+#   H name x y z0 z1 n         water height on the vertical line (x,y), n samples in [z0,z1]
+P P1 0.8245 0.4745 0.021
+P P2 0.8245 0.4745 0.061
+P P3 0.8245 0.4745 0.101
+P P4 0.8245 0.4745 0.141
+P P5 0.8035 0.4745 0.161
+P P6 0.7635 0.4745 0.161
+P P7 0.7235 0.4745 0.161
+P P8 0.6835 0.4745 0.161
+H H1 1.488 0.5 0.0 1.0 1000
+H H2 0.992 0.5 0.0 1.0 1000
+H H3 0.496 0.5 0.0 1.0 1000
+H H4 2.638 0.5 0.0 1.0 1000
