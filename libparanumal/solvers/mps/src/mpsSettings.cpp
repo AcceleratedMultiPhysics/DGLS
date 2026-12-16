@@ -345,12 +345,6 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "SPLIT: constant coefficient pressure with the density split; VARIABLE: -div((1/rho) grad dp) = -gamma div U* solved with the ins pressure preconditioner",
              {"SPLIT", "VARIABLE"});
 
-  // (option names must not contain each other: settings compare by substring)
-  newSetting("PRESSURE SPLITTING",
-             "INCREMENTAL",
-             "INCREMENTAL: pressure increment with p~ = p^n (JCP 2019 eq. 17 with sigma^1 p); DODD-FERRANTE: full pressure solve -- inconsistent at walls in the velocity-first order (dp/dn = 0 instead of rho g.n), for testing only",
-             {"INCREMENTAL", "DODD-FERRANTE"});
-
   newSetting("PRESSURE ITERATIONS",
              "1",
              "Maximum passes of the velocity/pressure split per step, each using the latest pressure as p~");
@@ -366,11 +360,6 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("PRESSURE ITERATION TOLERANCE",
              "1e-5",
              "Stop the pressure iterations when ||p_new - p~||/||p_new|| drops below this");
-
-  newSetting("PRESSURE EXTRAPOLATION ORDER",
-             "2",
-             "Order of the explicit pressure in the density splitting",
-             {"1", "2"});
 
   newSetting("INTERFACE THICKNESS",
              "1.0",
@@ -505,8 +494,6 @@ void mpsSettings_t::report() {
       reportSetting("TIME STEP");
       reportSetting("FLOW ORDER");
       reportSetting("PRESSURE SOLVER");
-      reportSetting("PRESSURE SPLITTING");
-      reportSetting("PRESSURE EXTRAPOLATION ORDER");
       reportSetting("PRESSURE ITERATIONS");
       reportSetting("PRESSURE ITERATION TOLERANCE");
       reportSetting("PRESSURE UPDATE RELAXATION");

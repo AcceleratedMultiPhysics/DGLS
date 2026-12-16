@@ -24,15 +24,13 @@ SOFTWARE.
 
 */
 
-// Three-dimensional Rayleigh-Taylor instability with the vertical axis z (scaling and contour runs of the paper):
+// Three-dimensional Rayleigh-Taylor instability with the vertical axis z:
 // heavy fluid (rho_l = 3, phi < 0) over light fluid (rho_g = 1), At = 0.5, equal kinematic viscosities
 // nu = sqrt(g d^3)/Re with Re = 3000 (mu_l = 1e-3, mu_g = 1e-3/3), g = 1 in -z, d = 1, t* = t.
 // Mesh: the hex BOX of libParanumal, centred at the origin: [-a/2,a/2]x[-b/2,b/2]x[-2,2] with a x b tiles of the
-// d x d x 4d cell (a = b = 1 for the paper case), periodic in x and y (BOX PERIODIC XY), no-slip walls at z = -2, 2
-// (BOX BOUNDARY FLAG 1). Interface z = eta(x,y) with, in the coordinates of the paper (x_p = x + 1/2, z_p = z + 2),
-// eta_p = 2 + 0.05 (cos 2 pi x_p + cos 2 pi y_p), i.e. eta = -0.05 (cos 2 pi x + cos 2 pi y) in the box coordinates:
-// the heavy spike descends at the cell centre. For a x b tiles the pattern repeats in every cell (with odd a or b the
-// tiles are shifted by half a wavelength relative to the paper coordinates; the work per cell is the same).
+// d x d x 4d cell, periodic in x and y (BOX PERIODIC XY), no-slip walls at z = -2, 2
+// (BOX BOUNDARY FLAG 1). Interface z = eta(x,y) = -0.05 (cos 2 pi x + cos 2 pi y):
+// the heavy spike descends at the cell centre; for a x b tiles the pattern repeats in every cell.
 // Initial pressure hydrostatic (p = 0 at the top wall), fluid at rest.
 #define MPS_RT_RHO_H 3.0
 #define MPS_RT_RHO_L 1.0

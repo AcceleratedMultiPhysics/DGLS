@@ -1,6 +1,6 @@
-# Hysing et al. (2009) test case 2 (variable coefficient pressure with C0 pressure, filter 0.05, xi = 6; the single-pass split
-# is not stable at density ratio 1000 here): rho 1000/1, mu 10/0.1, g 0.98, sigma 1.96 (Re 35, Eo 125, density ratio 1000, viscosity ratio 100)
-# on h=1/40 the automatic time step (5e-4) becomes unstable at t~1.8 with the explicit viscous remainder: use [TIME STEP] 2.5e-4; on h=1/80 no tested step is stable (1.25e-4 fails at t~1.96, 6.25e-5 at t~2.14): use setupRisingBubbleTC2ImplicitQuad2D.rc
+# Rising bubble, test case 2 of Hysing et al. (2009), h = 1/40, fixed time step 2.5e-4.
+# run (from solvers/mps): ./mpsMain setups/setupRisingBubbleTC2Quad2D.rc
+
 [FORMAT]
 2.0
 
@@ -68,12 +68,9 @@ FLOW
 -0.98
 
 [TIME STEP]
-0
+2.5e-4
 
 [FLOW ORDER]
-2
-
-[PRESSURE EXTRAPOLATION ORDER]
 2
 
 [START TIME]
@@ -89,7 +86,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-hysingTC2
+tc2_h40
 
 [REINITIALIZATION]
 TRUE
@@ -228,11 +225,8 @@ CHEBYSHEV
 
 ###########################################
 
-
-
 [SURFACE TENSION]
 1.96
-#24.5
 
 [CFL NUMBER]
 0.5

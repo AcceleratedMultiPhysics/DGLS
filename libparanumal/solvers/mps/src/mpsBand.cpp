@@ -298,19 +298,6 @@ void mps_t::BandCheck(){
       NedgeCuts++;
       printf("mps warning: zero level in the outermost band layer at (%g, %g), band rebuilt\n",
              mesh.x[e*mesh.Np], mesh.y[e*mesh.Np]);
-      if (getenv("MPS_DEBUG_EDGE") && NedgeCuts==1) { // TEMP DEBUG
-        o_phi.copyTo(phi);
-        dfloat pmin=1e30, pmax=-1e30; int nz=0;
-        for (int n=0;n<mesh.Np;++n) { const dfloat p=phi[e*mesh.Np+n]; pmin=std::min(pmin,p); pmax=std::max(pmax,p); if (p==0.0) nz++; }
-        printf("DEBUG edge cut: e %d phi [%g, %g], exact zeros %d, reinits %d, mass shift %g\n", (int)e, pmin, pmax, nz, Nreinits, lastMassShift);
-        for (int f=0;f<mesh.Nfaces;++f) { hlong eP = mesh.EToE[e*mesh.Nfaces+f]; if (eP<0||eP>=mesh.Nelements) continue;
-          dfloat a=1e30,b=-1e30; for (int n=0;n<mesh.Np;++n){a=std::min(a,phi[eP*mesh.Np+n]); b=std::max(b,phi[eP*mesh.Np+n]);}
-          printf("   nbr %lld layer %d phi [%g, %g]\n", (long long)eP, elementLayer[eP], a, b); }
-        fflush(stdout);
-        memory<dfloat> lay(mesh.Nelements); for (dlong ee=0;ee<mesh.Nelements;++ee) lay[ee]=elementLayer[ee];
-        o_elementMark.copyTo(elementMark);
-        PlotFields(phi, U, elementMark, lay, std::string(getenv("MPS_DEBUG_EDGE")));
-      }
     }
   }
   comm.Allreduce(rebuild, Comm::Max);

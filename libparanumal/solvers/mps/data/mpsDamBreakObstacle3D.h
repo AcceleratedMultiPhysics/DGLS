@@ -30,7 +30,7 @@ SOFTWARE.
 // Tank [0,3.22]x[0,1]x[0,1] (open top: outflow, p = 0), box obstacle [0.6635,0.8245]x[0.2985,0.7015]x[0,0.161]
 // (removed from the mesh, meshes/genTankObstacleHex.py), water column x in [1.992,3.22], full width, height 0.55, at rest
 // with hydrostatic pressure. The upper edge of the column (x = 1.992, z = 0.55, along y) is rounded with radius
-// MPS_DAM_RC (the sharp corner leaves a hook and an air vortex, sec:dam of the paper).
+// MPS_DAM_RC.
 
 #define MPS_DAM_RC 0.1
 #define MPS_DAM_X0 1.992

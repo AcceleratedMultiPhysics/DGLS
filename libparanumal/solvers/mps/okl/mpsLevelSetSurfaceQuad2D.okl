@@ -75,10 +75,7 @@ void surfaceTerms(const int e,
   const int bc = EToB[face+p_Nfaces*e];
   dfloat phiP = phiM;
   if (bc<=0 && elementLayer[eP]<0) {
-    // band edge: the clipped value (+/- bandClip) outside the band is the upwind data.
-    // (This element's own trace from the start of the step was tried and is unstable:
-    // it carries no upwind information.) The jump to the clipped value sets an error
-    // floor near the interface that decays exponentially with the number of layers.
+    // band edge: the clipped value (+/- bandClip) outside the band is the upwind data
     phiP = phi[idP];
   } else if (bc<=0) {
     const int faceP = EToF[face+p_Nfaces*e];

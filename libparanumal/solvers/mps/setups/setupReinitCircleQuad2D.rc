@@ -1,3 +1,6 @@
+# Reinitialization of a perturbed circle level set.
+# run (from solvers/mps): ./mpsMain setups/setupReinitCircleQuad2D.rc
+
 [FORMAT]
 2.0
 

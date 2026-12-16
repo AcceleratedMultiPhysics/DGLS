@@ -1,11 +1,15 @@
+# Dam break (water/air), column with a rounded corner, h = 1/32.
+# mesh: python3 meshes/make_dam_mesh.py 32 meshes/dam_h32.msh
+# run (from solvers/mps): ./mpsMain setups/setupDamBreakQuad2D.rc
+
 [FORMAT]
 2.0
 
 [DATA FILE]
-data/mpsDamBreak2D.h
+data/mpsDamBreakRound2D.h
 
 [MESH FILE]
-meshes/dam_h16.msh
+meshes/dam_h32.msh
 
 [MESH DIMENSION]
 2
@@ -62,28 +66,25 @@ FLOW
 -1.0
 
 [TIME STEP]
-0.00025
+0
 
 [FLOW ORDER]
-2
-
-[PRESSURE EXTRAPOLATION ORDER]
 2
 
 [START TIME]
 0
 
 [FINAL TIME]
-4
+6
 
 [OUTPUT INTERVAL]
-0.25
+0.05
 
 [OUTPUT TO FILE]
-FALSE
+TRUE
 
 [OUTPUT FILE NAME]
-dam
+dam_h32
 
 [REINITIALIZATION]
 TRUE
@@ -96,7 +97,7 @@ PCG
 
 # can be IPDG, or CONTINUOUS
 [VELOCITY DISCRETIZATION]
-CONTINUOUS
+IPDG
 
 [VELOCITY LINEAR SOLVER STOPPING CRITERION]
 ABS/REL-INITRESID
@@ -167,7 +168,7 @@ ABS/REL-INITRESID
 
 # can be IPDG, or CONTINUOUS
 [PRESSURE DISCRETIZATION]
-CONTINUOUS
+IPDG
 
 # can be NONE, JACOBI, MASSMATRIX, PARALMOND, SEMFEM, or MULTIGRID
 [PRESSURE PRECONDITIONER]
@@ -222,14 +223,35 @@ CHEBYSHEV
 
 ###########################################
 
-
-
 [SURFACE TENSION]
-0.001872659176
+0.0
 
 [CFL NUMBER]
-0.5
+0.05
 
-# local reinitialization near walls with the contact angle ghost condition
 [WALL REINITIALIZATION]
 TRUE
+
+[PRESSURE SOLVER]
+SPLIT
+
+[PRESSURE ITERATIONS]
+1
+
+[PROPERTY THICKNESS]
+6.0
+
+[DENSITY INTERPOLATION]
+HARMONIC
+
+[FLOW FILTER STRENGTH]
+0.05
+
+[WALL SLIP LENGTH]
+1e6
+
+[WALL SLIP REGION]
+CONTACT
+
+[WALL SLIP CONTACT WIDTH]
+1

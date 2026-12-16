@@ -1,4 +1,7 @@
-# Sessile drop relaxing to a static contact angle on a slip wall (contact line benchmark)
+# Sessile drop relaxing to the equilibrium contact angle.
+# mesh: python3 meshes/genRectQuad.py meshes/drop_h16.msh -1.5 1.5 0 1.5 48 24 5 4 1 4
+# run (from solvers/mps): ./mpsMain setups/setupSessileDropQuad2D.rc
+
 [FORMAT]
 2.0
 
@@ -66,9 +69,6 @@ FLOW
 0
 
 [FLOW ORDER]
-2
-
-[PRESSURE EXTRAPOLATION ORDER]
 2
 
 [START TIME]
@@ -223,14 +223,9 @@ CHEBYSHEV
 
 ###########################################
 
-
-
 [SURFACE TENSION]
 1.0
 
-# ---- contact line benchmark ----
-# static contact angle (degrees, in the drop), imposed through the wall mirror of the LSQ curvature;
-# the bottom wall is a slip wall (bc 5) so that the contact line can move
 [CONTACT ANGLE]
 60.0
 
@@ -249,6 +244,5 @@ SPLIT
 [CFL NUMBER]
 0.5
 
-# local reinitialization near walls with the contact angle ghost condition
 [WALL REINITIALIZATION]
 TRUE

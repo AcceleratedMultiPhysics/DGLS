@@ -1,4 +1,6 @@
-# Hysing et al. (2009) test case 1: rho 1000/100, mu 10/1, g 0.98, sigma 24.5 (Re 35, Eo 10)
+# Rising bubble, test case 1 of Hysing et al. (2009), h = 1/40.
+# run (from solvers/mps): ./mpsMain setups/setupRisingBubbleTC1Quad2D.rc
+
 [FORMAT]
 2.0
 
@@ -71,9 +73,6 @@ FLOW
 [FLOW ORDER]
 2
 
-[PRESSURE EXTRAPOLATION ORDER]
-2
-
 [START TIME]
 0
 
@@ -87,7 +86,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-hysingTC1
+tc1_h40
 
 [REINITIALIZATION]
 TRUE
@@ -226,11 +225,8 @@ CHEBYSHEV
 
 ###########################################
 
-
-
 [SURFACE TENSION]
 24.5
-#24.5
 
 [CFL NUMBER]
 0.5

@@ -1,32 +1,21 @@
+# Rayleigh-Taylor instability, At = 0.5, Re = 3000, h = 1/50.
+# mesh: python3 meshes/genRectQuad.py meshes/rts_h50.msh 0 1 0 4 50 200 1 4 3 4
+# run (from solvers/mps): ./mpsMain setups/setupRayleighTaylorQuad2D.rc
+
 [FORMAT]
 2.0
 
 [DATA FILE]
-data/mpsRayleighTaylor2D.h
+data/mpsRayleighTaylorSaini2D.h
 
 [MESH FILE]
-meshes/rt_h32.msh
+meshes/rts_h50.msh
 
 [MESH DIMENSION]
 2
 
 [ELEMENT TYPE] # number of edges
 4
-
-[BOX DIMX]
-2
-
-[BOX DIMY]
-2
-
-[BOX NX]
-16
-
-[BOX NY]
-16
-
-[BOX BOUNDARY FLAG]
-1
 
 [POLYNOMIAL DEGREE]
 4
@@ -67,23 +56,20 @@ FLOW
 [FLOW ORDER]
 2
 
-[PRESSURE EXTRAPOLATION ORDER]
-2
-
 [START TIME]
 0
 
 [FINAL TIME]
-5.0
+4.2426406871
 
 [OUTPUT INTERVAL]
-0.1
+0.707106781
 
 [OUTPUT TO FILE]
 TRUE
 
 [OUTPUT FILE NAME]
-rt_32
+rtsh50N4
 
 [REINITIALIZATION]
 TRUE
@@ -227,3 +213,9 @@ CHEBYSHEV
 
 [CFL NUMBER]
 0.5
+
+[PRESSURE SOLVER]
+SPLIT
+
+[PRESSURE ITERATIONS]
+1

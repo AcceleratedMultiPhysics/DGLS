@@ -1,3 +1,6 @@
+# Rising bubble, Eo = 200, Ga = 70.7, h = 1/80.
+# run (from solvers/mps): ./mpsMain setups/setupRisingBubbleEo200Ga70p7Quad2D.rc
+
 [FORMAT]
 2.0
 
@@ -70,9 +73,6 @@ FLOW
 [FLOW ORDER]
 2
 
-[PRESSURE EXTRAPOLATION ORDER]
-2
-
 [START TIME]
 0
 
@@ -86,7 +86,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-bubble_Eo200Ga70p7h80
+eo200ga70p7_h80
 
 [REINITIALIZATION]
 TRUE
@@ -224,8 +224,6 @@ CHEBYSHEV
 2
 
 ###########################################
-
-
 
 [SURFACE TENSION]
 1.225

@@ -1,3 +1,6 @@
+# Rotation of a level set field (level set transport only).
+# run (from solvers/mps): ./mpsMain setups/setupRotationQuad2D.rc
+
 [FORMAT]
 2.0
 

@@ -1,3 +1,6 @@
+# Zalesak slotted disk in solid body rotation (level set transport only).
+# run (from solvers/mps): ./mpsMain setups/setupZalesakQuad2D.rc
+
 [FORMAT]
 2.0
 

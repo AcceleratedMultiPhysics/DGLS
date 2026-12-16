@@ -158,13 +158,10 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   settings.getSetting("DRIVING FORCE Y", driveY);
   settings.getSetting("DRIVING FORCE Z", driveZ);
   settings.getSetting("FLOW ORDER", flowOrder);
-  settings.getSetting("PRESSURE EXTRAPOLATION ORDER", pressureOrder);
   settings.getSetting("TIME STEP", flowDt);
   explicitViscous = settings.compareSetting("EXPLICIT VISCOUS REMAINDER","TRUE") ? 1 : 0;
   settings.getSetting("FLOW FILTER STRENGTH", filterStrength);
-  pressureIncremental = settings.compareSetting("PRESSURE SPLITTING","INCREMENTAL") ? 1 : 0;
   pressureVariable = settings.compareSetting("PRESSURE SOLVER","VARIABLE") ? 1 : 0;
-  if (pressureVariable) pressureIncremental = 1; // pressure increment on top of p~
   settings.getSetting("PRESSURE ITERATIONS", pressureIterations);
   settings.getSetting("PRESSURE ITERATION TOLERANCE", pressureIterationTol);
   settings.getSetting("PRESSURE UPDATE RELAXATION", pressureRelaxation);
@@ -172,8 +169,6 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   if (pressureIterations < 1) pressureIterations = 1;
   NpressureIters = 0;
   pressureIterationChange = 0.0;
-  // the incremental form with a second order extrapolated pressure is unstable
-  if (pressureIncremental) pressureOrder = 1;
 
   dfloat thickness, factor;
   settings.getSetting("PROPERTY THICKNESS", thickness);
@@ -241,7 +236,7 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   else                                                           levelSetMotion = 0;
 
   flowSettings.changeSetting("TIME INTEGRATOR", "EXTBDF3");
-  flowSettings.changeSetting("PRESSURE INCREMENT", pressureIncremental ? "TRUE" : "FALSE");
+  flowSettings.changeSetting("PRESSURE INCREMENT", "TRUE");
   flowSettings.changeSetting("VISCOSITY", toString(nu0));
   flowSettings.changeSetting("OUTPUT TO FILE", "FALSE");
   if (mesh.rank==0) flowSettings.report();
@@ -513,24 +508,14 @@ void mps_t::ViscousRemainder(deviceMemory<dfloat>& o_Uin, deviceMemory<dfloat>& 
                            mesh.o_sgeo, o_rho, o_mu, o_S8, o_Uin, o_Vout);
 }
 
-// One step of the JCP 2019 splitting (eq. 17) with variable density, Dodd & Ferrante
-// pressure force grad p/rho0 + (1/rho - 1/rho0) grad p~:
-//  (a) explicit: rhs = sum b_i U/dt + sum a_i F(U) + V(u~) + g + Fst/rho - (1/rho - s/rho0) grad p~
-//  (b) gamma U* - nu0 Lap U* = rhs                     (ins velocity Helmholtz, nu0)
-//  INCREMENTAL (s = 0, default; p~ = p^n, as the first order pressure increment of
-//  JCP 2019 -- with p~ = 2p^n - p^{n-1} this form is unstable):
+// One step of the velocity-first incremental splitting with variable density: the pressure force
+// is split as grad p/rho ~ (1/rho) grad p~ + (1/rho0) grad dp, p~ = p^n, so that the pressure
+// increment dp has a constant coefficient operator:
+//  (a) rhs = sum b_i U/dt + sum a_i F(U) + V(u~) + g + Fst/rho - (1/rho) grad p~
+//  (b) gamma U* - nu0 Lap U* = rhs
 //  (c) -Lap dp = -(gamma rho0) div U*,  p = p~ + dp
 //  (d) U = U* - (1/(gamma rho0)) grad dp
-//  Pressure iterations (INCREMENTAL): (a)-(d) are repeated with p~ = the latest pressure
-//  until ||p - p~|| is small, which removes the split error (1/rho0 - 1/rho) grad(p - p~)
-//  (each pass contracts it by about 1 - rho0/rho_max, so it helps most at moderate
-//  density ratios). Advection, the viscous remainder and the surface force are kept.
-//  DODD-FERRANTE (s = 1, testing only): in this velocity-first order U* already meets
-//  the wall condition, so the full pressure gets dp/dn = 0 at walls instead of the
-//  physical rho g.n (Saini et al. solve the pressure before the viscous step and use
-//  the consistent Neumann condition, their eq. 74); an O(1) wall error results.
-//  (c) -Lap p = -(gamma rho0) div U*
-//  (d) U = U* - (1/(gamma rho0)) grad p
+// With PRESSURE ITERATIONS > 1, (a)-(d) are repeated with p~ = the latest pressure.
 void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
   const dlong Ntot = (mesh.Nelements+mesh.totalHaloPairs)*mesh.Np;
@@ -539,50 +524,6 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   const dfloat *a = extA[order-1];
   const dfloat *b = bdfB[order-1];
   const dfloat T = time + _dt;
-
-  // wall audit (env MPS_WALLAUDIT = step interval, diagnostic only): tangential wall-node contributions of each
-  // explicit and split stage, max over wall face nodes in the dense phase (phi < 0), as velocity increments
-  static const int auditEvery = getenv("MPS_WALLAUDIT") ? atoi(getenv("MPS_WALLAUDIT")) : 0;
-  const bool audit = auditEvery > 0 && (flowStep % auditEvery == 0) && mesh.size==1;
-  std::vector<dlong> aNode; std::vector<int> aComp;
-  std::string aLine;
-  if (audit) {
-    memory<dfloat> ph(mesh.Nelements*mesh.Np);
-    o_phi.copyTo(ph, mesh.Nelements*mesh.Np);
-    for (dlong e=0;e<mesh.Nelements;++e)
-      for (int f=0;f<mesh.Nfaces;++f) {
-        const int bc = mesh.EToB[e*mesh.Nfaces+f];
-        if (bc!=1 && bc!=4 && bc!=5) continue;
-        for (int n=0;n<mesh.Nfp;++n) {
-          const dlong sk = (e*mesh.Nfaces+f)*mesh.Nfp+n;
-          const dlong id = mesh.vmapM[sk];
-          if (ph[id] >= 0.0) continue;
-          const dfloat nx = mesh.sgeo[sk*mesh.Nsgeo+mesh.NXID], ny = mesh.sgeo[sk*mesh.Nsgeo+mesh.NYID];
-          aNode.push_back(id); aComp.push_back(std::abs(ny) >= std::abs(nx) ? 0 : 1);
-        }
-      }
-  }
-  // max |scale*V_t| (V velocity-shaped, element-major), optionally times 1/rho (irho) or minus o_Ref
-  auto auditMax = [&](const char* tag, deviceMemory<dfloat>& o_V, dfloat scale, bool irho, deviceMemory<dfloat>* o_Ref) {
-    if (!audit) return;
-    const dlong NV = NVfields*mesh.Nelements*mesh.Np;
-    memory<dfloat> V(NV), R(o_Ref ? NV : 1), r(irho ? mesh.Nelements*mesh.Np : 1);
-    o_V.copyTo(V, NV);
-    if (o_Ref) o_Ref->copyTo(R, NV);
-    if (irho)  o_rho.copyTo(r, mesh.Nelements*mesh.Np);
-    dfloat m = 0;
-    for (size_t q=0;q<aNode.size();++q) {
-      const dlong e = aNode[q]/mesh.Np, n = aNode[q]%mesh.Np;
-      const dlong id = e*mesh.Np*NVfields + aComp[q]*mesh.Np + n;
-      dfloat v = V[id] - (o_Ref ? R[id] : 0.0);
-      if (irho) v /= r[aNode[q]];
-      m = std::max(m, std::abs(scale*v));
-    }
-    char buf[64]; snprintf(buf, sizeof(buf), " %s %.3e", tag, m); aLine += buf;
-  };
-  // copy of a velocity-shaped field before a stage
-  deviceMemory<dfloat> o_aPrev;
-  if (audit) o_aPrev = platform.reserve<dfloat>(NVfields*Ntot);
 
   // history slices: U^{n-i} and F(U^{n-i})
   deviceMemory<dfloat> U0 = o_Uhist + ((flowShift+0)%3)*NU;
@@ -619,23 +560,12 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   if (outflowBackflowBeta > 0.0)
     outflowBackflowKernel(mesh.Nelements, outflowBackflowBeta, mesh.o_EToB, mesh.o_vmapM, mesh.o_sgeo, o_Utilde, o_Visc);
 
-  // extrapolated pressure
-  if (pressureOrder==2 && flowStep>0)
-    combine3Kernel(Ntot, 2.0, flow.o_p, -1.0, o_pPrev, 0.0, o_pPrev, o_pTilde);
-  else
-    o_pTilde.copyFrom(flow.o_p);
+  // p~ = p^n (a second order extrapolated pressure is unstable in the incremental form)
+  o_pTilde.copyFrom(flow.o_p);
 
-  const dfloat sRho0 = pressureIncremental ? 0.0 : 1.0/rho0;
   const dfloat gamma = b[0]/_dt;
-  if (audit) {
-    auditMax("Utilde", o_Utilde, 1.0, false, nullptr);
-    if (advectionSubcycles == 0) auditMax("adv", N0, (dfloat)(1.0/gamma), false, nullptr);
-    auditMax("visc", o_Visc, (dfloat)(1.0/gamma), false, nullptr);
-    flow.Gradient(1.0, o_pTilde, 0.0, o_GP, T);
-    auditMax("gradp/rho", o_GP, (dfloat)(1.0/gamma), true, nullptr);
-  }
   const dfloat c = 1.0/(gamma*rho0);
-  const int maxPasses = (pressureIncremental && !pressureVariable) ? pressureIterations : 1;
+  const int maxPasses = pressureVariable ? 1 : pressureIterations;
 
   for (int pass=0;pass<maxPasses;++pass) {
 
@@ -647,7 +577,7 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
 
     flowRhsKernel(mesh.Nelements, _dt, b[1], b[2], b[3], ea0, ea1, ea2,
                   B0, B1, B2, N0, N1, N2,
-                  o_Visc, o_GP, o_Fst, o_rho, sRho0, gravX, gravY, gravZ, rhoMean,
+                  o_Visc, o_GP, o_Fst, o_rho, gravX, gravY, gravZ, rhoMean,
                   driveX, driveY, driveZ, o_flowRhs);
 
     // velocity Helmholtz with the constant nu0 of the ins solver
@@ -658,7 +588,6 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
     NiterU = flow.NiterU; NiterV = flow.NiterV; if (mesh.dim==3) NiterW = flow.NiterW;
     // implicit variable viscosity: correct U* from the explicit V(u~) to V(U*)
     if (viscousImplicit) ImplicitViscousSolve(o_Ustar, gamma, T);
-    if (audit && pass==0) { auditMax("U*", o_Ustar, 1.0, false, nullptr); o_aPrev.copyFrom(o_Ustar, NU); }
 
     // constant coefficient pressure (increment) solve: -Lap p = -(gamma rho0) div U*
     MPS_PROF("other");
@@ -681,10 +610,8 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
       platform.linAlg().axpy(Nloc, (dfloat)1.0, o_dPL, (dfloat)1.0, o_Pnew);
       flow.Gradient(1.0, o_dPL, 0.0, o_GdP, T);
       varProjectKernel(mesh.Nelements, (dfloat)(1.0/gamma), o_irho, o_GdP, o_Ustar);
-    } else if (pressureIncremental)
+    } else
       flow.PressureIncrementSolve(o_Pnew, o_rhsP, c, T, _dt);
-    else
-      flow.PressureSolve(o_Pnew, o_rhsP, c, T);
     if (!pressureVariable) NiterP = flow.NiterP;
     NpressureIters = pass+1;
     MPS_PROF("flow: pressure solve");
@@ -703,30 +630,20 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   // projection (done above for the variable coefficient pressure)
   if (!pressureVariable) {
     flow.Gradient(-c, o_Pnew, 1.0, o_Ustar, T);
-    if (pressureIncremental)
-      flow.Gradient( c, o_pTilde, 1.0, o_Ustar, T);
+    flow.Gradient( c, o_pTilde, 1.0, o_Ustar, T);
   }
 
-  if (audit) { auditMax("dproj", o_Ustar, 1.0, false, &o_aPrev); o_aPrev.copyFrom(o_Ustar, NU); }
-
   // under-relaxed pressure update p = p~ + theta (p - p~); the velocity keeps the full projection
-  if (pressureIncremental && pressureRelaxation != 1.0)
+  if (pressureRelaxation != 1.0)
     combine3Kernel(Ntot, pressureRelaxation, o_Pnew, 1.0 - pressureRelaxation, o_pTilde, 0.0, o_pTilde, o_Pnew);
 
   // divergence and continuity penalty of the projected velocity (ins option; on by default with IPDG velocity)
   MPS_PROF("flow: projection");
   flow.PenaltyStep(o_Ustar, _dt);
   MPS_PROF("flow: div/continuity penalty");
-  if (audit) { auditMax("dpen", o_Ustar, 1.0, false, &o_aPrev); o_aPrev.copyFrom(o_Ustar, NU); }
 
   // modal filter of the new velocity (spectral-vanishing-viscosity-like stabilization)
   if (filterStrength > 0.0) filterKernel(mesh.Nelements, o_filter1D, o_Ustar);
-  if (audit) {
-    auditMax("dfilt", o_Ustar, 1.0, false, &o_aPrev);
-    auditMax("Unew", o_Ustar, 1.0, false, nullptr);
-    printf("wallaudit t %.5f nodes %d%s\n", T, (int)aNode.size(), aLine.c_str());
-  }
-
   // rotate histories: U^{n+1} goes to the slot of U^{n-2}
   MPS_PROF("other");
   U2.copyFrom(o_Ustar, NU);
@@ -796,9 +713,8 @@ void mps_t::RunFlow(){
   dt = flowDt;
 
   if (mesh.rank==0)
-    printf("two-phase flow: rho in/out %g/%g, mu in/out %g/%g, sigma %g, g (%g,%g,%g), rho0 %g, nu0 %g, dt %g, %s split, p~ order %d, EXT/BDF order %d\n",
-           rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY, gravZ, rho0, nu0, flowDt,
-           pressureIncremental ? "incremental" : "Dodd-Ferrante", pressureOrder, flowOrder);
+    printf("two-phase flow: rho in/out %g/%g, mu in/out %g/%g, sigma %g, g (%g,%g,%g), rho0 %g, nu0 %g, dt %g, EXT/BDF order %d\n",
+           rhoIn, rhoOut, muIn, muOut, sigma, gravX, gravY, gravZ, rho0, nu0, flowDt, flowOrder);
 
   dfloat outputInterval;
   settings.getSetting("OUTPUT INTERVAL", outputInterval);

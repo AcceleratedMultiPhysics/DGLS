@@ -1,3 +1,6 @@
+# Static bubble with surface tension (spurious currents).
+# run (from solvers/mps): ./mpsMain setups/setupStaticBubbleQuad2D.rc
+
 [FORMAT]
 2.0
 
@@ -65,9 +68,6 @@ STATIC
 0
 
 [FLOW ORDER]
-2
-
-[PRESSURE EXTRAPOLATION ORDER]
 2
 
 [START TIME]
@@ -221,8 +221,6 @@ CHEBYSHEV
 2
 
 ###########################################
-
-
 
 [SURFACE TENSION]
 1.0

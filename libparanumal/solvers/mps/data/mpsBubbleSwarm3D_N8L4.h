@@ -1,5 +1,5 @@
 /* Bubble swarm in the fully periodic cube [-2,2]^3 (BOX PERIODIC XYZ): 8 spheres of radius 0.5
-   (void fraction 0.0654), centres from paperSetup/bubbleSwarm3D/make_setups.py (seed 1, minimum centre
+   (void fraction 0.0654), random centres (minimum centre
    distance 1.5 D with periodic images). phi < 0 inside the bubbles. Fluid at rest, p = 0 (the weight of the mean
    density is removed by GRAVITY MEAN DENSITY, so there is no hydrostatic pressure to start from). */
 #define MPS_SWARM_L 4.0

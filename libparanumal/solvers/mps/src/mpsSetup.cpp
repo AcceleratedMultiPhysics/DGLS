@@ -100,9 +100,7 @@ void mps_t::Setup(platform_t& _platform, mesh_t& _mesh,
   taperStart *= hmin;
   taperEnd   *= hmin;
   // clip value outside the band, above anything the band holds: a layer J element can
-  // lie up to ~(J+1) sqrt(dim) h from the interface along a diagonal. (Clipping inside the
-  // band as well, to a plateau below the band depth, was tried: the kink it creates
-  // costs more than the band edge jump.)
+  // lie up to ~(J+1) sqrt(dim) h from the interface along a diagonal
   settings.getSetting("BAND CLIP DISTANCE", bandClip);
   if (bandClip < 0.0) bandClip = (bandLayers+2)*sqrt((dfloat)mesh.dim);
   bandClip *= hmin;

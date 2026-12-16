@@ -1,4 +1,7 @@
-# Two coaxial bubbles rising and coalescing (Eo = 40, Ga = 35, density and viscosity ratio 10)
+# Two coaxial bubbles rising and merging (Eo = 40, Ga = 35), h = 1/20.
+# mesh: python3 meshes/genRectQuad.py meshes/merge_h20.msh 0 1.5 0 4 30 80 1 4 1 4
+# run (from solvers/mps): ./mpsMain setups/setupMergingBubblesQuad2D.rc
+
 [FORMAT]
 2.0
 
@@ -71,9 +74,6 @@ FLOW
 [FLOW ORDER]
 2
 
-[PRESSURE EXTRAPOLATION ORDER]
-2
-
 [START TIME]
 0
 
@@ -87,7 +87,7 @@ FLOW
 TRUE
 
 [OUTPUT FILE NAME]
-merge
+merge_h20
 
 [REINITIALIZATION]
 TRUE
@@ -141,8 +141,6 @@ CHEBYSHEV
 
 ################################################
 
-
-
 ########## ParAlmond Options ###################
 
 # can be KCYCLE, or VCYCLE
@@ -159,8 +157,6 @@ CHEBYSHEV
 2
 
 #################################################
-
-
 
 #################################################
 ########## Pressure Solver Options ##############
@@ -196,8 +192,6 @@ MINNORM
 [PRESSURE VERBOSE]
 TRUE
 
-
-
 ########## MULTIGRID Options ##############
 
 # can be ALLDEGREES, HALFDEGREES, HALFDOFS
@@ -213,8 +207,6 @@ CHEBYSHEV
 2
 
 ###########################################
-
-
 
 ########## ParAlmond Options ##############
 
@@ -245,6 +237,5 @@ CHEBYSHEV
 [CURVATURE METHOD]
 LSQ
 
-# local reinitialization near walls with the contact angle ghost condition
 [WALL REINITIALIZATION]
 TRUE

@@ -1,9 +1,7 @@
-# Sessile drop on hexahedra: a hemisphere R0 = 0.5 on the slip wall y = 0 (flag 5) relaxing to the spherical cap with the static
-# contact angle 60 degrees (R = 0.7368, H = 0.3684, contact radius 0.6381, Laplace jump 2 sigma/R = 2.714), no gravity,
-# settings of setupSessileDropQuad2D.rc. Quarter drop in [0,1.5]^3: symmetry planes x = 0, 1.5 (flag 4) and z = 0, 1.5 (flag 6),
-# top wall flag 1; wall treatments on flags 1, 5 and the curvature mirror on the symmetry planes. h = 1/16, N = 4.
+# Sessile drop on hexahedra (quarter domain with symmetry planes).
 # mesh: python3 meshes/genBoxHex.py meshes/drop3d_quarter_h16.msh 0 1.5 0 1.5 0 1.5 24 24 24 4 4 5 1 6 6
-# run (from solvers/mps): ./mpsMain setups/setupSessileDropHex3D.rc > drop3d.log 2>&1
+# run (from solvers/mps): ./mpsMain setups/setupSessileDropHex3D.rc
+
 [FORMAT]
 2.0
 
@@ -73,9 +71,6 @@ FLOW
 [FLOW ORDER]
 2
 
-[PRESSURE EXTRAPOLATION ORDER]
-2
-
 [START TIME]
 0
 
@@ -124,7 +119,6 @@ MINNORM
 [VELOCITY VERBOSE]
 TRUE
 
-
 [VELOCITY MULTIGRID COARSENING]
 HALFDOFS
 
@@ -134,8 +128,6 @@ CHEBYSHEV
 [VELOCITY MULTIGRID CHEBYSHEV DEGREE]
 2
 
-
-
 [VELOCITY PARALMOND CYCLE]
 KCYCLE
 
@@ -144,8 +136,6 @@ CHEBYSHEV
 
 [VELOCITY PARALMOND CHEBYSHEV DEGREE]
 2
-
-
 
 [PRESSURE LINEAR SOLVER]
 FPCG
@@ -174,7 +164,6 @@ MINNORM
 [PRESSURE VERBOSE]
 TRUE
 
-
 [PRESSURE MULTIGRID COARSENING]
 HALFDOFS
 
@@ -184,8 +173,6 @@ CHEBYSHEV
 [PRESSURE MULTIGRID CHEBYSHEV DEGREE]
 2
 
-
-
 [PRESSURE PARALMOND CYCLE]
 KCYCLE
 
@@ -194,9 +181,6 @@ CHEBYSHEV
 
 [PRESSURE PARALMOND CHEBYSHEV DEGREE]
 2
-
-
-
 
 [SURFACE TENSION]
 1.0

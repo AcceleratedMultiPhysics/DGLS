@@ -61,8 +61,8 @@ public:
   void Operator(deviceMemory<double>& o_q, deviceMemory<double>& o_Aq) override;
 };
 
-// Two-phase incompressible solver with a narrow-band DG level set.
-// Level set transport by a prescribed velocity field (flow coupling comes later).
+// Two-phase incompressible solver with a narrow-band DG level set: level set transport by a
+// prescribed velocity field, or coupled to the variable density flow solver.
 class mps_t: public solver_t {
 public:
   mesh_t mesh;
@@ -166,8 +166,8 @@ public:
   dfloat perL[3] = {0.0, 0.0, 0.0};
   kernel_t levelSetInitialKernel;
 
-  // two-phase flow: libParanumal ins operators and solvers (JCP 2019 splitting, eq. 17)
-  // with the variable density adapted as in Dodd & Ferrante / Saini et al.
+  // two-phase flow: libParanumal ins operators and solvers with a variable density split
+  // (Dodd & Ferrante)
   int twoPhase;
   int levelSetMotion;      // 0 prescribed, 1 static, 2 flow velocity
   insSettings_t flowSettings;
@@ -181,12 +181,11 @@ public:
   int propertyLocal = 0;   // PROPERTY THICKNESS SCALE LOCAL: nodal half width from the sizes of the elements at the node
   deviceMemory<dfloat> o_propEps;  // nodal half width of the property transition
   dfloat kappaMax;         // curvature limit
-  int flowOrder, pressureOrder;
+  int flowOrder;
   int explicitViscous;
   dfloat filterStrength;          // modal filter of the velocity after each step (0: off)
   deviceMemory<dfloat> o_filter1D;
   kernel_t filterKernel;
-  int pressureIncremental;
   int pressureVariable;           // 1: variable coefficient pressure Poisson (no split)
   mpsVarPressure_t varPressure;
   deviceMemory<dfloat> o_irho, o_dPL, o_GdP;

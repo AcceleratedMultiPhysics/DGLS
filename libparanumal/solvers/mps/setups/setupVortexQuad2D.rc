@@ -1,3 +1,6 @@
+# Single vortex deformation of a circle (level set transport only).
+# run (from solvers/mps): ./mpsMain setups/setupVortexQuad2D.rc
+
 [FORMAT]
 2.0
 
