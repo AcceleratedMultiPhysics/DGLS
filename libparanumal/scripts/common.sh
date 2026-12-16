@@ -9,11 +9,14 @@ prepare_setup() {
   [ -f "$src" ] || { echo "prepare_setup: no setup file $src" >&2; return 1; }
   mkdir -p .run
   local dst=.run/$(basename "${src%.rc}")_${LIBP_CLUSTER:-local}_${PBS_JOBID:-${SLURM_JOB_ID:-$$}}.rc
-  awk -v m="$model" -v p="$plat" '
-    /^\[THREAD MODEL\]/    { print; getline; print m; next }
-    /^\[PLATFORM NUMBER\]/ { print; getline; print p; next }
+  awk -v m="$model" -v p="$plat" -v r="${RESTART:-}" '
+    /^\[THREAD MODEL\]/             { print; getline; print m; next }
+    /^\[PLATFORM NUMBER\]/          { print; getline; print p; next }
+    /^\[RESTART FILE\]/ && r != ""  { getline; next }
     { print }' "$src" > "$dst"
   grep -q '^\[THREAD MODEL\]' "$dst" || printf '\n[THREAD MODEL]\n%s\n' "$model" >> "$dst"
+  # RESTART=<checkpoint base name>: continue from <name>_<rank>.chk (written by CHECKPOINT INTERVAL/WALLTIME)
+  [ -z "${RESTART:-}" ] || printf '\n[RESTART FILE]\n%s\n' "$RESTART" >> "$dst"
   echo "$dst"
 }
 
