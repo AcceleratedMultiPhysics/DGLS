@@ -197,10 +197,12 @@ public:
   dfloat pressureIterationChange; // last relative pressure change
   deviceMemory<dfloat> o_dP;
   dfloat flowDt;
+  dfloat flowDtPrev;        // step of the previous flow step (variable step BDF2/EXT2)
+  int adaptiveDt;           // TIME STEP ADAPTIVE: step from the current CFL every step
   int flowStep, flowShift; // steps taken, history ring index of U^n
   deviceMemory<dfloat> o_rho, o_mu, o_Hf, o_Gf, o_kappa;
   int densityScaling;
-  int harmonicDensity;     // 1/rho (instead of rho) linear in H
+  int harmonicDensity;     // 0: rho linear in H, 1: 1/rho linear in H, 2: log rho linear in H
   int curvatureWallMirror; // LSQ fit with mirrored nodes at walls (contact angle)
   dfloat curvatureMirrorWeight;   // weight of the mirrored points in the LSQ fit
   dfloat contactAngle, cosContactAngle; // static contact angle [degrees], measured in the phi < 0 fluid
@@ -252,6 +254,7 @@ public:
   int outputFrame=0;                  // number of the next VTU frame
   int NiterU, NiterV, NiterW=0, NiterP;
   dfloat lsFlowT0, lsFlowDt;       // flow step the level set is advanced over
+  dfloat lsFlowDtPrev;             // spacing of U^n, U^{n-1} in the level set velocity extrapolation
   int NlsSubsteps;
 
   // advance the level set from t0 to t0+dt with the flow velocity, then band, reinit, mass
@@ -326,6 +329,7 @@ public:
   void Run();
 
   void Report(dfloat time, int tstep);
+  void DiagnosticOutput(const dfloat time, const int tstep);
 
   void PlotFields(memory<dfloat> Phi, memory<dfloat> V, memory<int> Mark,
                   memory<dfloat> Decay, const std::string fileName,

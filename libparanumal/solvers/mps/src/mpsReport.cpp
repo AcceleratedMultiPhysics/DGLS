@@ -211,6 +211,7 @@ void mps_t::Report(dfloat time, int tstep){
     const dfloat ga[3] = {std::fabs(gravX), std::fabs(gravY), std::fabs(gravZ)};
     const int gidx = (ga[0] >= ga[1] && ga[0] >= ga[2]) ? 0 : ((ga[1] >= ga[2] || NVfields < 3) ? 1 : 2);
     dfloat exmin=1e30, exmax=-1e30, eymin=1e30, eymax=-1e30, ezmin=1e30, ezmax=-1e30;
+    dlong umaxId = -1;
     for (dlong e=0;e<mesh.Nelements;++e)
       for (int n=0;n<mesh.Np;++n) {
         const dlong id = e*mesh.Np+n;
@@ -218,7 +219,7 @@ void mps_t::Report(dfloat time, int tstep){
         dfloat u2 = 0.0;
         for (int fld=0;fld<NVfields;++fld) { const dfloat uf = hu[e*mesh.Np*NVfields+fld*mesh.Np+n]; u2 += uf*uf; }
         const dfloat w = mesh.wJ[id];
-        umax = std::max(umax, (dfloat)sqrt(u2));
+        if (sqrt(u2) > umax) { umax = sqrt(u2); umaxId = id; }
         ke += 0.5*w*hrho[id]*u2;
         Hint += w*hH[id]; yH += w*hH[id]*hy[id]; vH += w*hH[id]*v;
         if (is3D) {
@@ -236,7 +237,18 @@ void mps_t::Report(dfloat time, int tstep){
         if (hH[id] > 0.999) { pin += w*hp[id]; win += w; }
         if (hH[id] < 0.001) { pout += w*hp[id]; wout += w; }
       }
+    const dfloat umaxLocal = umax;
     comm.Allreduce(umax, Comm::Max);
+    // MPS_MAXULOC=1: where max|u| is (node, element, H, phi, band layer), printed by the rank that holds it
+    if (getenv("MPS_MAXULOC") && umaxId >= 0 && umaxLocal == umax) {
+      o_phi.copyTo(phi);
+      o_elementLayer.copyTo(elementLayer);
+      const dlong e = umaxId/mesh.Np;
+      const dfloat* ue = hu.ptr() + e*mesh.Np*NVfields + (umaxId - e*mesh.Np);
+      printf("%10.5f (%6d): max|u| at (%.4f, %.4f, %.4f), u (%.3e, %.3e, %.3e), element %lld (rank %d), H %.4f, phi %.4e, layer %d\n",
+             time, tstep, mesh.x[umaxId], mesh.y[umaxId], is3D ? mesh.z[umaxId] : 0.0, ue[0], ue[mesh.Np],
+             NVfields > 2 ? ue[2*mesh.Np] : 0.0, (long long)e, mesh.rank, hH[umaxId], phi[umaxId], (int)elementLayer[e]);
+    }
     comm.Allreduce(ke, Comm::Sum);
     comm.Allreduce(pin, Comm::Sum);  comm.Allreduce(win, Comm::Sum);
     comm.Allreduce(pout, Comm::Sum); comm.Allreduce(wout, Comm::Sum);
@@ -339,6 +351,8 @@ void mps_t::Report(dfloat time, int tstep){
              time, tstep, umax, ke, win>0?pin/win:0.0, wout>0?pout/wout:0.0,
              (win>0?pin/win:0.0)-(wout>0?pout/wout:0.0), NiterU, NiterV, NiterP,
              NpressureIters, pressureIterationChange);
+    if (mesh.rank==0 && adaptiveDt)
+      printf("%10.5f (%6d): adaptive dt %.4e (CFL with the current max|u|/h)\n", time, tstep, flowDt);
   } else if(mesh.rank==0)
     printf("%8.4f (%6d): L2 err %.3e, L1(H) err %.3e, area ratio %.8f, band %lld/%lld, marked %lld, rebuilds %d, reinits %d, mass shift %.2e\n",
            time, tstep, errL2, errL1H, area/areaExact, (long long)Nband, (long long)Ntotal,
@@ -415,5 +429,83 @@ void mps_t::Report(dfloat time, int tstep){
       fprintf(fe, "%g %g %g %d %g %d\n", xc, yc, decayRate[e], elementMark[e], pmin, cut);
     }
     fclose(fe);
+  }
+}
+
+// DIAGNOSTIC INTERVAL/START/END: one line per DIAGNOSTIC INTERVAL in [START, END] in <OUTPUT FILE NAME>_diag.txt, to
+// find where a blow-up starts: dt, KE of the inside (H > 0.5) and outside phases, max|u| overall, in each phase and on
+// the outflow boundary (flag 3) with location, H, phi and band layer, max|p|, level set substeps, solver iterations
+void mps_t::DiagnosticOutput(const dfloat time, const int tstep) {
+  const dlong N = mesh.Nelements*mesh.Np;
+  memory<dfloat> hu(N*NVfields), hp(N), hH(N), hrho(N);
+  flow.o_u.copyTo(hu, N*NVfields);
+  flow.o_p.copyTo(hp, N);
+  o_Hf.copyTo(hH, N);
+  o_rho.copyTo(hrho, N);
+  o_phi.copyTo(phi);
+  o_elementLayer.copyTo(elementLayer);
+  const bool is3D = (mesh.dim==3);
+  auto speed = [&](const dlong id) {
+    const dlong e = id/mesh.Np, n = id - e*mesh.Np;
+    dfloat u2 = 0.0;
+    for (int f=0;f<NVfields;++f) { const dfloat uf = hu[e*mesh.Np*NVfields+f*mesh.Np+n]; u2 += uf*uf; }
+    return sqrt(u2);
+  };
+  // 0: all, 1: inside, 2: outside, 3: outflow boundary nodes
+  dfloat um[4] = {0,0,0,0}; dlong ui[4] = {-1,-1,-1,-1};
+  dfloat keIn = 0, keOut = 0, pmax = 0;
+  for (dlong id=0;id<N;++id) {
+    const dfloat s = speed(id);
+    const int ph = (hH[id] > 0.5) ? 1 : 2;
+    if (s > um[0]) { um[0] = s; ui[0] = id; }
+    if (s > um[ph]) { um[ph] = s; ui[ph] = id; }
+    const dfloat ke = 0.5*mesh.wJ[id]*hrho[id]*s*s;
+    if (ph==1) keIn += ke; else keOut += ke;
+    pmax = std::max(pmax, std::fabs(hp[id]));
+  }
+  for (dlong e=0;e<mesh.Nelements;++e)
+    for (int f=0;f<mesh.Nfaces;++f) {
+      if (mesh.EToB[e*mesh.Nfaces+f] != 3) continue;
+      for (int i=0;i<mesh.Nfp;++i) {
+        const dlong id = e*mesh.Np + mesh.faceNodes[f*mesh.Nfp+i];
+        const dfloat s = speed(id);
+        if (s > um[3]) { um[3] = s; ui[3] = id; }
+      }
+    }
+  comm.Allreduce(keIn, Comm::Sum); comm.Allreduce(keOut, Comm::Sum); comm.Allreduce(pmax, Comm::Max);
+  char buf[4*256] = "";
+  for (int k=0;k<4;++k) {
+    const dfloat loc = um[k];
+    comm.Allreduce(um[k], Comm::Max);
+    int holder = (ui[k] >= 0 && loc == um[k]) ? mesh.rank : -1;
+    comm.Allreduce(holder, Comm::Max);   // one rank sends the location, the others add zeros
+    memory<dfloat> r(7);
+    for (int j=0;j<7;++j) r[j] = 0.0;
+    if (mesh.rank == holder) {
+      const dlong id = ui[k], e = id/mesh.Np;
+      r[0] = mesh.x[id]; r[1] = mesh.y[id]; r[2] = is3D ? mesh.z[id] : 0.0; r[3] = hH[id]; r[4] = phi[id];
+      r[5] = (dfloat)mesh.rank; r[6] = (dfloat)elementLayer[e];
+    }
+    comm.Allreduce(r, Comm::Sum);
+    if (holder < 0) r[6] = -2;
+    char one[256];
+    snprintf(one, sizeof(one), " %.4e %.4f %.4f %.4f %.3f %.3e %d", um[k], r[0], r[1], r[2], r[3], r[4], (int)r[6]);
+    strcat(buf, one);
+  }
+  if (mesh.rank==0) {
+    std::string nm;
+    settings.getSetting("OUTPUT FILE NAME", nm);
+    const std::string fn = nm + "_diag.txt";
+    static bool first = true;
+    FILE* f = fopen(fn.c_str(), "a");
+    if (f) {
+      if (first)
+        fprintf(f, "# t step dt KEin KEout max|p| LSsubsteps itU itV itP | for all, inside (H>0.5), outside, outflow (flag 3): "
+                   "max|u| x y z H phi layer\n");
+      first = false;
+      fprintf(f, "%.6f %d %.4e %.4e %.4e %.4e %d %d %d %d%s\n", (double)time, tstep, (double)flowDt, keIn, keOut, pmax,
+              NlsSubsteps, NiterU, NiterV, NiterP, buf);
+      fclose(f);
+    }
   }
 }

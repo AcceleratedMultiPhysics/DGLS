@@ -25,6 +25,7 @@ SOFTWARE.
 */
 
 #include "mps.hpp"
+#include <limits>
 #include "mpsProfile.hpp"
 #include <sstream>
 #include <unordered_map>
@@ -159,6 +160,7 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
   settings.getSetting("DRIVING FORCE Z", driveZ);
   settings.getSetting("FLOW ORDER", flowOrder);
   settings.getSetting("TIME STEP", flowDt);
+  adaptiveDt = settings.compareSetting("TIME STEP ADAPTIVE","TRUE") ? 1 : 0;
   explicitViscous = settings.compareSetting("EXPLICIT VISCOUS REMAINDER","TRUE") ? 1 : 0;
   settings.getSetting("FLOW FILTER STRENGTH", filterStrength);
   pressureVariable = settings.compareSetting("PRESSURE SOLVER","VARIABLE") ? 1 : 0;
@@ -201,7 +203,8 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
     }
     o_propEps = platform.malloc<dfloat>(epsN);
   }
-  harmonicDensity = settings.compareSetting("DENSITY INTERPOLATION","HARMONIC") ? 1 : 0;
+  harmonicDensity = settings.compareSetting("DENSITY INTERPOLATION","HARMONIC") ? 1
+                  : settings.compareSetting("DENSITY INTERPOLATION","GEOMETRIC") ? 2 : 0;
   densityScaling = settings.compareSetting("SURFACE FORCE DENSITY SCALING","TRUE") ? 1 : 0;
   curvatureLSQ = settings.compareSetting("CURVATURE METHOD","LSQ") ? 1 : 0;
   curvatureWallMirror = settings.compareSetting("CURVATURE WALL MIRROR","TRUE") ? 1 : 0;
@@ -417,7 +420,8 @@ void mps_t::FlowSetup(properties_t& kernelInfo){
 
   flowStep = 0;
   flowShift = 0;
-  lsFlowT0 = 0.0; lsFlowDt = 0.0; NlsSubsteps = 0;
+  lsFlowT0 = 0.0; lsFlowDt = 0.0; lsFlowDtPrev = 0.0; NlsSubsteps = 0;
+  flowDtPrev = 0.0;
   NiterU = NiterV = NiterP = 0;
 }
 
@@ -521,8 +525,16 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   const dlong Ntot = (mesh.Nelements+mesh.totalHaloPairs)*mesh.Np;
   const dlong NU = Ntot*NVfields;
   const int order = std::min(flowOrder, flowStep+1);
-  const dfloat *a = extA[order-1];
-  const dfloat *b = bdfB[order-1];
+  // EXT/BDF coefficients; order 2 with a variable step: w = dt_n/dt_{n-1}
+  dfloat av[3] = {extA[order-1][0], extA[order-1][1], extA[order-1][2]};
+  dfloat bv[4] = {bdfB[order-1][0], bdfB[order-1][1], bdfB[order-1][2], bdfB[order-1][3]};
+  if (order==2 && flowDtPrev > 0.0) {
+    const dfloat w = _dt/flowDtPrev;
+    av[0] = 1.0 + w; av[1] = -w; av[2] = 0.0;
+    bv[0] = (1.0 + 2.0*w)/(1.0 + w); bv[1] = 1.0 + w; bv[2] = -w*w/(1.0 + w); bv[3] = 0.0;
+  }
+  const dfloat *a = av;
+  const dfloat *b = bv;
   const dfloat T = time + _dt;
 
   // history slices: U^{n-i} and F(U^{n-i})
@@ -657,6 +669,7 @@ void mps_t::FlowStep(const dfloat time, const dfloat _dt){
   flow.o_p.copyFrom(o_Pnew);
 
   flowStep++;
+  flowDtPrev = _dt;
 }
 
 void mps_t::RunFlow(){
@@ -698,8 +711,10 @@ void mps_t::RunFlow(){
   settings.getSetting("CFL NUMBER", cfl);
   // a restart keeps the step of the run it continues (the BDF/EXT histories assume it), unless TIME STEP is given; a
   // different step restarts the scheme at first order
+  const dfloat dtGiven = flowDt;   // TIME STEP of the setting (0: from the CFL)
   if (restarted && flowDt <= 0.0) flowDt = restartDt;
-  if (restarted && std::fabs(flowDt - restartDt) > 1e-12*restartDt) flowStep = 0;
+  if (restarted && adaptiveDt) flowDtPrev = restartDt;   // the variable step coefficients continue the scheme
+  if (restarted && !adaptiveDt && std::fabs(flowDt - restartDt) > 1e-12*restartDt) flowStep = 0;
   if (flowDt <= 0.0) {
     // ins wave speed estimate already carries the 1/h scaling
     dfloat vmax = std::max(flow.MaxWaveSpeed(flow.o_u, startTime), (dfloat)(1.0/hmin));
@@ -711,6 +726,19 @@ void mps_t::RunFlow(){
     }
   }
   dt = flowDt;
+  // adaptive steps never exceed TIME STEP if it is given, else the step for |u| = 1/h_min (the fixed step)
+  dfloat flowDtMax = dtGiven;
+  if (flowDtMax <= 0.0) {
+    flowDtMax = cfl*hmin/((mesh.N+1.)*(mesh.N+1.));
+    if (sigma > 0.0) {
+      const dfloat hN = hmin/mesh.N;
+      flowDtMax = std::min(flowDtMax, (dfloat)sqrt((rhoIn+rhoOut)*hN*hN*hN/(4.0*M_PI*sigma)));
+    }
+  }
+  if (adaptiveDt) {
+    LIBP_ABORT("mps: TIME STEP ADAPTIVE needs FLOW ORDER 1 or 2", flowOrder > 2);
+    LIBP_ABORT("mps: TIME STEP ADAPTIVE does not work with ADVECTION SUBCYCLES", advectionSubcycles > 0);
+  }
 
   if (mesh.rank==0)
     printf("two-phase flow: rho in/out %g/%g, mu in/out %g/%g, sigma %g, g (%g,%g,%g), rho0 %g, nu0 %g, dt %g, EXT/BDF order %d\n",
@@ -745,7 +773,30 @@ void mps_t::RunFlow(){
   dfloat checkpointInterval = 0.0, checkpointWalltime = 0.0;
   settings.getSetting("CHECKPOINT INTERVAL", checkpointInterval);
   settings.getSetting("CHECKPOINT WALLTIME", checkpointWalltime);
-  dfloat checkpointTime = restarted ? nextOnGrid(time, checkpointInterval) : time + checkpointInterval;
+  // CHECKPOINT DENSE INTERVAL/START/END: additional checkpoints every DENSE INTERVAL in [START, END] (e.g. before a blow-up)
+  dfloat denseInterval = 0.0, denseStart = 0.0, denseEnd = 0.0;
+  settings.getSetting("CHECKPOINT DENSE INTERVAL", denseInterval);
+  settings.getSetting("CHECKPOINT DENSE START", denseStart);
+  settings.getSetting("CHECKPOINT DENSE END", denseEnd);
+  auto nextCheckpoint = [&](const dfloat t) {
+    dfloat tc = (checkpointInterval > 0.0) ? nextOnGrid(t, checkpointInterval) : std::numeric_limits<dfloat>::max();
+    if (denseInterval > 0.0 && t + 1e-6*denseInterval < denseEnd) {
+      dfloat td = (t < denseStart - 1e-6*denseInterval) ? denseStart
+                : denseStart + (std::floor((t - denseStart)/denseInterval + 1e-6) + 1.0)*denseInterval;
+      if (td <= denseEnd + 1e-6*denseInterval) tc = std::min(tc, td);
+    }
+    return tc;
+  };
+  // DIAGNOSTIC INTERVAL (< 0: off, 0: every step), START, END: DiagnosticOutput in [START, END]
+  dfloat diagInterval = -1.0, diagStart = 0.0, diagEnd = 0.0;
+  settings.getSetting("DIAGNOSTIC INTERVAL", diagInterval);
+  settings.getSetting("DIAGNOSTIC START", diagStart);
+  settings.getSetting("DIAGNOSTIC END", diagEnd);
+  dfloat diagTime = diagStart;
+  if (diagInterval > 0.0 && time > diagStart)
+    diagTime = diagStart + (std::floor((time - diagStart)/diagInterval + 1e-6) + 1.0)*diagInterval;
+  const bool checkpointsOn = (checkpointInterval > 0.0 || denseInterval > 0.0);
+  dfloat checkpointTime = nextCheckpoint(time);
   const double wall0 = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   bool wallStop = false;
   int lastCheckpointStep = -1;
@@ -781,6 +832,22 @@ void mps_t::RunFlow(){
     if (timed && Ntimed == 0) NreinitsT0 = Nreinits;
     if (timed) tA = syncClock();
     mpsprof::active() = timed; mpsprof::last() = tA;
+
+    // adaptive step: CFL from the current velocity, at most 20% longer than the previous step, capped by the fixed
+    // step, the capillary limit and the final time
+    if (adaptiveDt && !timing) {
+      const dfloat vmax = std::max(flow.MaxWaveSpeed(flow.o_u, time), (dfloat)(1.0/hmin));
+      dfloat dtNew = cfl/(vmax*(mesh.N+1.)*(mesh.N+1.));
+      if (sigma > 0.0) {
+        const dfloat hN = hmin/mesh.N;
+        dtNew = std::min(dtNew, (dfloat)sqrt((rhoIn+rhoOut)*hN*hN*hN/(4.0*M_PI*sigma)));
+      }
+      dtNew = std::min(dtNew, flowDtMax);
+      if (flowDtPrev > 0.0) dtNew = std::min(dtNew, (dfloat)1.2*flowDtPrev);
+      if (time + dtNew > finalTime) dtNew = std::max(finalTime - time, (dfloat)(1e-3*dtNew));
+      flowDt = dtNew;
+      dt = flowDt;
+    }
 
     // level set first, then properties at t^{n+1}, then the flow (Saini et al., Alg. 1)
     if (levelSetMotion == 2) {
@@ -847,10 +914,16 @@ void mps_t::RunFlow(){
       outputTime += outputInterval;
     }
 
-    if (!timing && checkpointInterval > 0.0 && time >= checkpointTime - tol) {
+    if (!timing && diagInterval >= 0.0 && time >= diagTime - tol && time <= diagEnd + tol) {
+      DiagnosticOutput(time, tstep);
+      diagTime = (diagInterval > 0.0) ? std::max(diagTime + diagInterval, time) : time;
+      while (diagInterval > 0.0 && diagTime <= time + tol) diagTime += diagInterval;
+    }
+
+    if (!timing && checkpointsOn && time >= checkpointTime - tol) {
       WriteCheckpoint(time, tstep);
       lastCheckpointStep = tstep;
-      while (checkpointTime <= time + tol) checkpointTime += checkpointInterval;
+      checkpointTime = nextCheckpoint(time + tol);
     }
     if (!timing && checkpointWalltime > 0.0) {
       int stop = (std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() - wall0
@@ -866,7 +939,7 @@ void mps_t::RunFlow(){
   }
 
   // final checkpoint (also lets a later run continue past FINAL TIME)
-  if (!timing && !wallStop && checkpointInterval > 0.0 && lastCheckpointStep != tstep) WriteCheckpoint(time, tstep);
+  if (!timing && !wallStop && checkpointsOn && lastCheckpointStep != tstep) WriteCheckpoint(time, tstep);
 
   if (timing) {
     Report(time, tstep);
@@ -910,6 +983,7 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
 
   lsFlowT0 = t0;
   lsFlowDt = _dt;
+  lsFlowDtPrev = (flowDtPrev > 0.0) ? flowDtPrev : _dt;
 
   // level set CFL from the current flow velocity (ins estimate carries 1/h)
   dfloat cfl = 1.0, lsCfl = 0.0;
@@ -923,9 +997,11 @@ void mps_t::LevelSetAdvance(const dfloat t0, const dfloat _dt, const int tstep){
   NlsSubsteps = std::max(1, (int)ceil(_dt/dtLS - 1e-12));
   if (NlsSubsteps > 10 && mesh.rank==0)
     printf("   %.5f (%6d): %d level set substeps (wave speed %g)\n", t0, tstep, NlsSubsteps, vmax);
-  if (NlsSubsteps > 200) {
+  int maxSubsteps = 200;
+  settings.getSetting("LEVEL SET MAX SUBSTEPS", maxSubsteps);
+  if (NlsSubsteps > maxSubsteps) {
     Report(t0, tstep);
-    LIBP_FORCE_ABORT("mps: level set substeps exceed 200, the flow velocity has blown up");
+    LIBP_FORCE_ABORT("mps: level set substeps exceed " << maxSubsteps << ", the flow velocity has blown up");
   }
   const dfloat h = _dt/NlsSubsteps;
 

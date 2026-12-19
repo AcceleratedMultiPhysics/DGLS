@@ -46,6 +46,9 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
   newSetting("LEVEL SET CFL NUMBER",
              "0",
              "CFL number of the level set substeps within a flow step (dt_LS = CFL h/(|u|max (N+1)^2)); 0: use CFL NUMBER");
+  newSetting("LEVEL SET MAX SUBSTEPS",
+             "200",
+             "The run stops when a flow step needs more level set substeps than this (the flow velocity has blown up)");
 
   newSetting("START TIME",
              "0",
@@ -181,6 +184,16 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "Time between checkpoints (0: none); a checkpoint is also written at the end of the run");
   newSetting("CHECKPOINT FILE", "NONE",
              "Base name of the checkpoint files <name>_<rank>.chk (NONE: <OUTPUT FILE NAME>_chk)");
+  newSetting("CHECKPOINT DENSE INTERVAL", "0",
+             "Additional checkpoints every this time in [CHECKPOINT DENSE START, CHECKPOINT DENSE END] (0: none)");
+  newSetting("CHECKPOINT DENSE START", "0", "Start of the dense checkpoint window");
+  newSetting("CHECKPOINT DENSE END", "0", "End of the dense checkpoint window");
+  newSetting("DIAGNOSTIC INTERVAL", "-1",
+             "Time between diagnostic lines in <OUTPUT FILE NAME>_diag.txt (max|u| and where, per phase and on the outflow, KE per phase, max|p|, iterations) in [DIAGNOSTIC START, DIAGNOSTIC END]; 0: every step; < 0: off");
+  newSetting("DIAGNOSTIC START", "0", "Start of the diagnostic window");
+  newSetting("DIAGNOSTIC END", "0", "End of the diagnostic window");
+  newSetting("CHECKPOINT KEEP", "FALSE",
+             "TRUE: keep every checkpoint, <name>_t<time>_<rank>.chk (restart with RESTART FILE <name>_t<time>); FALSE: overwrite <name>_<rank>.chk");
   newSetting("CHECKPOINT WALLTIME", "0",
              "Wall time in hours after which a checkpoint is written and the run stops (0: off), for jobs with a time limit");
   newSetting("RESTART FILE", "NONE",
@@ -297,8 +310,8 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
 
   newSetting("DENSITY INTERPOLATION",
              "ARITHMETIC",
-             "ARITHMETIC: rho linear in H; HARMONIC: 1/rho linear in H (smooth 1/rho across the transition)",
-             {"ARITHMETIC", "HARMONIC"});
+             "ARITHMETIC: rho linear in H; HARMONIC: 1/rho linear in H (smooth 1/rho across the transition); GEOMETRIC: log rho linear in H (rho = rhoOut (rhoIn/rhoOut)^H: the largest relative density change per node is halved and sits mid-transition instead of at the light (ARITHMETIC) or heavy (HARMONIC) edge)",
+             {"ARITHMETIC", "HARMONIC", "GEOMETRIC"});
 
   newSetting("SURFACE FORCE DENSITY SCALING",
              "TRUE",
@@ -335,6 +348,11 @@ mpsSettings_t::mpsSettings_t(comm_t _comm):
              "0",
              "Flow time step (0: from the CFL number and the capillary limit)");
 
+  newSetting("TIME STEP ADAPTIVE",
+             "FALSE",
+             "Set the flow step before every step from CFL NUMBER and the current max |u|/h (variable step BDF2/EXT2); never longer"
+             " than TIME STEP if given, else the step for |u| = 1/h_min, growth limited to 20% per step; FLOW ORDER 1 or 2, no ADVECTION SUBCYCLES",
+             {"TRUE", "FALSE"});
   newSetting("FLOW ORDER",
              "2",
              "Order of the EXT/BDF flow time stepping",
@@ -456,6 +474,13 @@ void mpsSettings_t::report() {
       reportSetting("DRIVING FORCE Z");
       reportSetting("CHECKPOINT INTERVAL");
       reportSetting("CHECKPOINT FILE");
+      reportSetting("CHECKPOINT DENSE INTERVAL");
+      reportSetting("CHECKPOINT DENSE START");
+      reportSetting("CHECKPOINT DENSE END");
+      reportSetting("CHECKPOINT KEEP");
+      reportSetting("DIAGNOSTIC INTERVAL");
+      reportSetting("DIAGNOSTIC START");
+      reportSetting("DIAGNOSTIC END");
       reportSetting("CHECKPOINT WALLTIME");
       reportSetting("RESTART FILE");
       reportSetting("RESTART LEVEL SET");

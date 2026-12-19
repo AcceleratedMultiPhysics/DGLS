@@ -68,7 +68,8 @@ void mps_t::rhsf(deviceMemory<dfloat>& o_Phi, deviceMemory<dfloat>& o_RHS, const
   // U^n and U^{n-1} over the current flow step; optionally tapered near the band edge
   if (twoPhase && levelSetMotion==2) {
     const dlong NU = (mesh.Nelements+mesh.totalHaloPairs)*mesh.Np*NVfields;
-    const dfloat theta = (lsFlowDt > 0.0) ? (T - lsFlowT0)/lsFlowDt : 0.0;
+    // linear extrapolation u^n + (T - t^n) (u^n - u^{n-1})/(t^n - t^{n-1})
+    const dfloat theta = (lsFlowDtPrev > 0.0) ? (T - lsFlowT0)/lsFlowDtPrev : 0.0;
     deviceMemory<dfloat> U0 = o_Uhist + ((flowShift+0)%3)*NU;
     deviceMemory<dfloat> U1 = o_Uhist + ((flowShift+1)%3)*NU;
     const dfloat c1 = (flowStep > 0) ? -theta : 0.0;

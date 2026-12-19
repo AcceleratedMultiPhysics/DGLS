@@ -82,6 +82,13 @@ void mps_t::WriteCheckpoint(const dfloat time, const int tstep) {
     settings.getSetting("OUTPUT FILE NAME", base);
     base += "_chk";
   }
+  // CHECKPOINT KEEP TRUE: one set of files per time, <name>_t<time>_<rank>.chk (t1p30000), instead of overwriting
+  if (settings.compareSetting("CHECKPOINT KEEP", "TRUE")) {
+    char tag[64];
+    snprintf(tag, sizeof(tag), "_t%.5f", (double)time);
+    for (char* c = tag; *c; ++c) if (*c == '.') *c = 'p';
+    base += tag;
+  }
   const std::string fn = base + "_" + std::to_string(mesh.rank) + ".chk";
   const dlong Ntot = (mesh.Nelements+mesh.totalHaloPairs)*mesh.Np;
   const dlong NU = Ntot*NVfields;
@@ -161,8 +168,12 @@ bool mps_t::ReadCheckpoint(dfloat& time, int& tstep) {
           if (elementLayer[e] >= 0) bandElements[NbandElements++] = e;
         if (NbandElements) o_bandElements.copyFrom(bandElements, NbandElements);
       }
-      for (dlong e=0;e<mesh.Nelements;++e) elementMark[e] = mark[e];
-      o_elementMark.copyFrom(elementMark);
+      // detector marks continue from the file; ALL and NONE keep the fixed marks of this run's setup, which may
+      // differ from the marking of the run that wrote the checkpoint
+      if (subcellMode==2) {
+        for (dlong e=0;e<mesh.Nelements;++e) elementMark[e] = mark[e];
+        o_elementMark.copyFrom(elementMark);
+      }
       Nrebuilds = nreb;
       restoredBand = true;
     }
