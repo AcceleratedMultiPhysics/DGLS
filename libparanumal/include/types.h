@@ -38,8 +38,8 @@ SOFTWARE.
 #define dfloatString "double"
 #endif
 
-// precision of preconditioners
-#if 1
+// precision of preconditioners (float; double with -DLIBP_PFLOAT_DOUBLE, i.e. `make LIBP_PFLOAT=double`)
+#if !defined(LIBP_PFLOAT_DOUBLE)
 #define pfloat float
 #define pfloatString "float"
 #else

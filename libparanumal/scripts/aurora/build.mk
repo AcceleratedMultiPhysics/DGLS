@@ -11,6 +11,10 @@
 # so a build on a login node runs on the compute nodes.
 LIBP_ARCH?=INTEL
 
+# Preconditioners (multigrid) in double precision: the float linAlg kernels return wrong results with the DPCPP
+# backend (NaN norms in the pMG eigenvalue estimate, 2026-12-20). After changing it: make clean, then rebuild.
+LIBP_PFLOAT?=double
+
 # MPICH wrappers around icx/icpx
 LIBP_CC?=mpicc
 LIBP_CXX?=mpicxx
