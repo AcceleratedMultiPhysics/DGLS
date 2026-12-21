@@ -135,6 +135,18 @@ void platform_t::DeviceProperties(){
     Props["compiler_flags"] += " -Wno-#warnings ";
     Props["defines/OCCA_USE_DPCPP"] = 1;
 
+    // OCCA's SYCL kernels say 'using namespace sycl', so dfloat4 -> double4 is sycl::vec<double,4>, whose x, y, z, w
+    // are member functions: the kernels' 'v.x = ...' does not compile (ellipticGradientHex3D, insVelocityGradient...,
+    // Aurora 2026-12-20). Give dfloat4 a plain struct with data members instead (same layout, four consecutive values).
+    Props["headers"].asArray();
+    Props["headers"] += std::string(
+      "#ifndef LIBP_DFLOAT4_STRUCT\n"
+      "#define LIBP_DFLOAT4_STRUCT\n"
+      "struct libp_dfloat4 { ") + (sizeof(dfloat)==8 ? "double" : "float") + " x, y, z, w; };\n"
+      "#endif\n"
+      "#undef dfloat4\n"
+      "#define dfloat4 libp_dfloat4\n";
+
     // SYCL kernels get no <cmath>: no M_PI, and only the generic log10
     Props["defines/M_PI"] = "3.14159265358979323846";
     Props["defines/log10f"] = "log10";
