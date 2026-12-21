@@ -227,7 +227,7 @@ ALL
 TRUE
 
 [CHECKPOINT WALLTIME]
-23.25
+167.25
 # h = 0.01 Kleefsman dam break with obstacle, t = 0 -> 6 s, for Aurora (SYCL/DPCPP, one rank per GPU tile).
 # Same model and numerics as the h = 0.04 desktop run (setupDamBreakObstacleH40N3NavierBFAdaptAllFVGeomHex3D.rc, completed to
 # 6 s 2026-12-20): geometric density, subcell FV in every band element, Navier slip l = h = 0.01, backflow stabilization 1,
@@ -235,7 +235,8 @@ TRUE
 # IPDG + SPLIT + 1 pressure iteration. Interface (.tri) every 0.05 s, probes every 1 ms, no field files.
 # Mesh: meshes/dam3d_obs_h10.msh (324 x 101 x 101 grid minus the box, 3,293,275 hexes), generate it on Aurora with
 #   python3 meshes/genTankObstacleHex.py meshes/dam3d_obs_h10.msh 0.01
-# Ranks: 336 = 28 nodes x 12 tiles (9,801 elements per tile). A restart needs the same 336 ranks.
+# Ranks: 192 = 16 nodes x 12 tiles (17,150 elements per tile; Aurora queue capacity, max 16 nodes, 168 h). A restart
+# needs the same 192 ranks.
 # Checkpoints (~37 GB each, CHECKPOINT KEEP): only at t = 1, 2, ..., 6 s and one when CHECKPOINT WALLTIME [h] is reached
 # (job_aurora.pbs sets it to the job walltime minus 45 min), then the run stops; resubmit the same job, it restarts from
 # the newest complete checkpoint set.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Aurora job for the h = 0.01 Kleefsman dam break (setupDamBreakObstacleH10N3NavierBFAdaptAllFVGeomHex3D.rc):
-# 336 ranks = 28 nodes x 12 GPU tiles, DPCPP (SYCL). Submit from solvers/mps:
+# 192 ranks = 16 nodes x 12 GPU tiles (17,150 elements per tile), DPCPP (SYCL), queue capacity (1-16 nodes, <= 168 h). Submit from solvers/mps:
 #
 #   cd solvers/mps
 #   python3 meshes/genTankObstacleHex.py meshes/dam3d_obs_h10.msh 0.01          # once (28 s, 434 MB)
@@ -9,13 +9,14 @@
 # Continue after a job stopped at its walltime (or at t = 1, 2, ... s): the job restarts by itself from the newest
 # checkpoint in the run folder (RESTART=auto, default); RESTART=none starts from t = 0, RESTART=<base> uses that checkpoint.
 # Each job writes its own log, <name>_<jobid>.log. The run stops CHECKPOINT_MARGIN minutes (default 45) before the PBS
-# walltime and writes a checkpoint (~37 GB), so set -l walltime to what the queue allows.
+# walltime and writes a checkpoint (~37 GB), so set -l walltime to what the queue allows. prod needs >= 256 nodes, so this
+# size runs in capacity (max 16 nodes, 168 h, 2 running jobs per user). A restart needs the same 192 ranks.
 #
 #PBS -A stabCNS
-#PBS -q prod
-#PBS -l select=28
+#PBS -q capacity
+#PBS -l select=16
 #PBS -l place=scatter
-#PBS -l walltime=24:00:00
+#PBS -l walltime=168:00:00
 #PBS -l filesystems=home:flare
 #PBS -N dam3d_h10
 #PBS -k doe
@@ -30,7 +31,7 @@ check_solver || exit 1
 N=dambreakobstacle3dh10n3navierbfadaptallfvgeom
 R=runs/dam3dobs/$N
 SETUP=$R/setupDamBreakObstacleH10N3NavierBFAdaptAllFVGeomHex3D.rc
-NRANKS=${NRANKS:-336}; PPN=12
+NRANKS=${NRANKS:-192}; PPN=12
 [ -f meshes/dam3d_obs_h10.msh ] || { echo "no meshes/dam3d_obs_h10.msh: python3 meshes/genTankObstacleHex.py meshes/dam3d_obs_h10.msh 0.01"; exit 1; }
 
 # restart: newest complete checkpoint set (all NRANKS rank files present)
@@ -48,7 +49,7 @@ export RESTART
 
 # CHECKPOINT WALLTIME = PBS walltime - margin (hours)
 WT=$(qstat -f ${PBS_JOBID} 2>/dev/null | awk -F'= ' '/Resource_List.walltime/{print $2}')
-WT=${WT:-24:00:00}
+WT=${WT:-168:00:00}
 CWT=$(echo "$WT ${CHECKPOINT_MARGIN:-45}" | awk '{split($1,a,":"); printf "%.3f", a[1]+a[2]/60+a[3]/3600-$2/60}')
 
 # GPU binding as in scripts/aurora/job.pbs: every tile its own device, Level Zero GPUs only
