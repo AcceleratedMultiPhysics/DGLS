@@ -52,8 +52,15 @@ WT=$(qstat -f ${PBS_JOBID} 2>/dev/null | awk -F'= ' '/Resource_List.walltime/{pr
 WT=${WT:-168:00:00}
 CWT=$(echo "$WT ${CHECKPOINT_MARGIN:-45}" | awk '{split($1,a,":"); printf "%.3f", a[1]+a[2]/60+a[3]/3600-$2/60}')
 
-# GPU binding as in scripts/aurora/job.pbs: every tile its own device, Level Zero GPUs only
-export ZE_ENABLE_PCI_ID_DEVICE_ORDER=1 ZE_FLAT_DEVICE_HIERARCHY=FLAT ONEAPI_DEVICE_SELECTOR=level_zero:gpu
+# GPU binding as in scripts/aurora/job.pbs: GPU_BIND=flat (default; every tile its own device, Level Zero GPUs only)
+# or GPU_BIND=mask (scripts/aurora/gpu_tile_affinity.sh: ZE_AFFINITY_MASK=<gpu>.<tile>, one tile visible per rank;
+# AFFINITY_VERBOSE=1 prints every rank's binding)
+WRAP=
+if [ "${GPU_BIND:-flat}" = mask ]; then
+  WRAP=${LIBP}/scripts/aurora/gpu_tile_affinity.sh
+else
+  export ZE_ENABLE_PCI_ID_DEVICE_ORDER=1 ZE_FLAT_DEVICE_HIERARCHY=FLAT ONEAPI_DEVICE_SELECTOR=level_zero:gpu
+fi
 BIND="--cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100"
 # MPICH GPU support on (Aurora default): the halo buffers are OCCA pinned host memory, Level Zero USM; with
 # MPIR_CVAR_ENABLE_GPU=0 MPICH passes them to the NIC as plain host memory and inter-node receives fail with
@@ -68,6 +75,6 @@ sed -i "/^\[CHECKPOINT WALLTIME\]/{n;s/.*/${CWT}/}" $RC
 LOG=$R/${N}_${PBS_JOBID%%.*}.log
 echo "aurora: $N on ${NRANKS} ranks, walltime ${WT}, CHECKPOINT WALLTIME ${CWT} h, restart '${RESTART:-none}', log ${LOG}"
 T0=${SECONDS}
-mpiexec -n ${NRANKS} --ppn ${PPN} ${BIND} stdbuf -oL -eL ./mpsMain ${RC} > ${LOG} 2>&1
+mpiexec -n ${NRANKS} --ppn ${PPN} ${BIND} ${WRAP} stdbuf -oL -eL ./mpsMain ${RC} > ${LOG} 2>&1
 echo "exit $? after $((SECONDS-T0)) s"
 tail -3 ${LOG}

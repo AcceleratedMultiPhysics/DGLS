@@ -502,6 +502,21 @@ pfloat MGLevel::maxEigSmoothAx(){
             printf("maxEigSmoothAx: gradient per node n (Np %d): elements with non-finite / with unwritten w, of %d\n", Np, (int)mesh.Nelements);
             for (int n = 0; n < Np; ++n) printf("  n %2d: %d / %d%s", n, (int)nbad[n], (int)nzero[n], (n % 4 == 3) ? "\n" : ";");
             if (Np % 4) printf("\n");
+            // which elements: first/second half of the element range, even/odd element index
+            dlong bh[2] = {0, 0}, bp[2] = {0, 0};
+            for (dlong e = 0; e < mesh.Nelements; ++e) {
+              bool bad = false;
+              for (int n = 0; n < Np && !bad; ++n) { const dlong b = 4*((dlong)e*Np + n); if (hg[b+3] == 0.0 || !(std::abs((double)hg[b]) < 1e30)) bad = true; }
+              if (bad) { ++bh[(2*e >= mesh.Nelements) ? 1 : 0]; ++bp[e % 2]; }
+            }
+            printf("maxEigSmoothAx: bad elements: first half %d, second half %d, even %d, odd %d; first bad element ",
+                   (int)bh[0], (int)bh[1], (int)bp[0], (int)bp[1]);
+            for (dlong e = 0; e < mesh.Nelements; ++e) {
+              bool bad = false;
+              for (int n = 0; n < Np && !bad; ++n) { const dlong b = 4*((dlong)e*Np + n); if (hg[b+3] == 0.0) bad = true; }
+              if (bad) { printf("%d", (int)e); break; }
+            }
+            printf("; device %s\n", elliptic.platform.device.properties().toString().c_str());
             // first element: the w components should equal v_0 there
             memory<dfloat> q0(Np); o_V[j].copyTo(q0, Np);
             printf("maxEigSmoothAx: element 0, w vs v_0 for n = 0..7:");

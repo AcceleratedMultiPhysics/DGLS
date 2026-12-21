@@ -38,9 +38,13 @@ MODEL=${MODEL:-DPCPP}
 # only the Level Zero GPUs, so DPCPP platform 0 is the GPUs. GPU_BIND=compact uses ALCF's gpu_tile_compact.sh
 # instead (one tile visible per rank; libParanumal then prints a harmless "oversubscribing device 0" per rank).
 export ZE_ENABLE_PCI_ID_DEVICE_ORDER=1
+# GPU_BIND=mask: scripts/aurora/gpu_tile_affinity.sh, an explicit ZE_AFFINITY_MASK=<gpu>.<tile> per rank (one tile
+# visible per rank); AFFINITY_VERBOSE=1 prints every rank's binding.
 WRAP=
 if [ "${GPU_BIND:-flat}" = compact ]; then
   WRAP=gpu_tile_compact.sh
+elif [ "${GPU_BIND:-flat}" = mask ]; then
+  WRAP=${LIBP}/scripts/aurora/gpu_tile_affinity.sh
 else
   export ZE_FLAT_DEVICE_HIERARCHY=FLAT
   [ "${MODEL}" = DPCPP ] && export ONEAPI_DEVICE_SELECTOR=level_zero:gpu
