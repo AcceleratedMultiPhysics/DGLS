@@ -26,6 +26,8 @@ SOFTWARE.
 
 #include "elliptic.hpp"
 #include "ellipticPrecon.hpp"
+#include <cmath>
+#include <cstdlib>
 
 void MGLevel::Operator(deviceMemory<pfloat>& o_x, deviceMemory<pfloat>& o_Ax) {
 
@@ -431,11 +433,27 @@ pfloat MGLevel::maxEigSmoothAx(){
 
   pfloat norm_vo =  linAlg.norm2(N, o_Vx, mesh.comm);
 
+  // LIBP_MG_EIG_VERBOSE=1: print the Arnoldi norms and the Hessenberg matrix (rank 0), e.g. to find a backend whose
+  // operator returns zeros or NaN (DGEBAL then reports a bad parameter)
+  const bool eigVerbose = (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) && (mesh.rank == 0);
+  if (eigVerbose) printf("\nmaxEigSmoothAx: N %d M %d k %d |v0| %g |invDiagA|_max ", (int)N, (int)M, k, (double)norm_vo);
+  if (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) {
+    memory<pfloat> d(N);
+    o_invDiagA.copyTo(d);
+    double dmax = 0.0; dlong nbad = 0;
+    for (dlong n = 0; n < N; ++n) { const double v = std::abs((double)d[n]); if (!(v < 1e30)) ++nbad; else dmax = std::max(dmax, v); }
+    if (eigVerbose) printf("%g (non-finite %d)\n", dmax, (int)nbad);
+  }
+
   linAlg.axpy(N, (pfloat)1./norm_vo, o_Vx, zero, o_V[0]);
 
   for(int j=0; j<k; j++){
     // v[j+1] = invD*(A*v[j])
     Operator(o_V[j],o_AVx);
+    if (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) {
+      pfloat nA = linAlg.norm2(N, o_AVx, mesh.comm);
+      if (eigVerbose) printf("maxEigSmoothAx: j %d |A v_j| %g\n", j, (double)nA);
+    }
     linAlg.amxpy(N, one, o_invDiagA, o_AVx, zero, o_V[j+1]);
 
     // modified Gram-Schmidth
@@ -455,7 +473,13 @@ pfloat MGLevel::maxEigSmoothAx(){
       linAlg.scale(N, (pfloat)1.0/norm_vj, o_V[j+1]);
 
       H[j+1+ j*k] = static_cast<double>(norm_vj);
+      if (eigVerbose) printf("maxEigSmoothAx: j %d |v_j+1| %g\n", j, (double)norm_vj);
     }
+  }
+  if (eigVerbose) {
+    printf("maxEigSmoothAx: H =\n");
+    for (int i = 0; i < k; ++i) { for (int jj = 0; jj < k; ++jj) printf(" %10.3e", H[i + jj*k]); printf("\n"); }
+    fflush(stdout);
   }
 
   memory<double> WR(k);
