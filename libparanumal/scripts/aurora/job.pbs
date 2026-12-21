@@ -48,7 +48,11 @@ fi
 # 8 cores per rank, ranks 0-5 on socket 0 (GPUs 0-2), 6-11 on socket 1 (GPUs 3-5); cores 0 and 52 stay with the OS
 BIND="--cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100"
 
-export MPIR_CVAR_ENABLE_GPU=0                            # halos are staged through the host (no GPU-aware MPI)
+# MPICH GPU support on (Aurora default). The halos are staged through host buffers (no GPU-aware MPI), but OCCA
+# allocates them as pinned Level Zero USM memory; with MPIR_CVAR_ENABLE_GPU=0 MPICH treats them as plain host memory
+# and the exchanges fail (inter-node: "OFI call trecv failed ... Function not implemented"; on one node: Abort in
+# internal_Waitall right after partitioning). Aurora system image of 2026-12-17.
+export MPIR_CVAR_ENABLE_GPU=${MPIR_CVAR_ENABLE_GPU:-1}
 export OCCA_CACHE_DIR=${OCCA_CACHE_DIR:-${PBS_O_WORKDIR}/.occa_aurora}
 ulimit -c 0
 
