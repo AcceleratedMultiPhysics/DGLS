@@ -5,7 +5,7 @@ One folder per machine:
 | folder | machine | GPUs per node | thread model | scheduler |
 |---|---|---|---|---|
 | `polaris/` | Polaris (ALCF) | 4 × NVIDIA A100 40 GB | CUDA | PBS |
-| `aurora/` | Aurora (ALCF) | 6 × Intel GPU Max 1550, 2 tiles each (12 ranks) | DPCPP (or OpenCL) | PBS |
+| `lonestar6/` | Lonestar6 (TACC), gpu-a100 nodes | 3 × NVIDIA A100 40 GB | CUDA | Slurm (`ibrun`) |
 | `truba/` | TRUBA / ARF (TÜBİTAK ULAKBİM) | per partition | CUDA | Slurm |
 
 Each folder has:
@@ -13,8 +13,8 @@ Each folder has:
 - `env.sh`: the modules. Source it before building and in every job; it also sets `LIBP_CLUSTER`.
 - `build.mk`: the build settings (compilers, BLAS, OCCA backends). `make.top` includes
   `scripts/$LIBP_CLUSTER/build.mk` when `LIBP_CLUSTER` is set.
-- `job.pbs` / `job.slurm`: a job that runs one setup with one MPI rank per GPU (per tile on Aurora) and the
-  CPU binding of the machine.
+- `job.pbs` / `job.slurm`: a job that runs one setup with one MPI rank per GPU and the CPU
+  binding of the machine.
 
 `common.sh` holds the helpers of the job scripts.
 
@@ -23,7 +23,7 @@ Each folder has:
 On the machine, from the `libparanumal` directory:
 
 ```bash
-scripts/build.sh polaris            # or aurora, truba
+scripts/build.sh polaris            # or lonestar6, truba
 ```
 
 This is the same as
@@ -60,8 +60,8 @@ Submit from `solvers/mps`, with the setup as a variable:
 ```bash
 cd solvers/mps
 qsub -v SETUP=setups/setupRisingBubbleTC1Hex3D.rc ../../scripts/polaris/job.pbs
-qsub -v SETUP=setups/setupRisingBubbleTC1Hex3D.rc ../../scripts/aurora/job.pbs
 sbatch -A <account> --export=ALL,SETUP=setups/setupRisingBubbleTC1Hex3D.rc ../../scripts/truba/job.slurm
+sbatch -A <allocation> --export=ALL,SETUP=setups/setupRisingBubbleTC1Hex3D.rc ../../scripts/lonestar6/job.slurm
 ```
 
 Nodes, queue and walltime are set on the command line as usual (`-l select=2 -q prod -l walltime=06:00:00`,
@@ -70,7 +70,7 @@ the one a setup needs first (the command is in the setup's header).
 
 The example setups use `[THREAD MODEL] CUDA`. The job writes a copy of the setup with the machine's thread model
 to `.run/` and runs that copy, so the same setup runs everywhere. Compiled kernels are cached in
-`.occa_<cluster>/` next to it; the first run of a setup compiles them (minutes with DPCPP), later runs reuse them.
+`.occa_<cluster>/` next to it; the first run of a setup compiles them (a few minutes), later runs reuse them.
 
 libParanumal gives each rank the GPU whose number is its local rank on the node; the job scripts set up the
 devices and the CPU binding so that this is also the GPU closest to the rank's cores.
@@ -85,18 +85,17 @@ devices and the CPU binding so that this is also the GPU closest to the rank's c
   `source ../../scripts/polaris/env.sh` and
   `mpiexec -n 4 --ppn 4 --cpu-bind list:24-31:16-23:8-15:0-7 ./mpsMain <setup.rc>` (setup with `CUDA`).
 
-## Aurora
+## Lonestar6
 
-- Account `stabCNS`; queues `debug` (1–2 nodes, 1 h), `debug-scaling` (2–256 nodes, 1 h), `prod`;
-  `filesystems=home:flare`.
-- One rank per tile, 12 per node. The job makes every tile a device (`ZE_FLAT_DEVICE_HIERARCHY=FLAT`), so local
-  rank r uses tile r, and binds ranks 0–5 to socket 0 and 6–11 to socket 1. `GPU_BIND=compact` uses ALCF's
-  `gpu_tile_compact.sh` instead.
-- `MODEL=OpenCL` runs with `[THREAD MODEL] OpenCL` (platform 1) instead of DPCPP, to compare the two.
-- `env.sh` sets `OMP_NUM_THREADS=1` (Aurora's default starts 208 host threads per rank) and
-  `OCCA_DPCPP_COMPILER=icpx`.
-- If the OCCA build fails with `sycl.hpp` or `get_info` errors, an old in-tree OCCA install is shadowing the new
-  one: `git -C occa clean -ndX` (preview), then `git -C occa clean -fdX`, and rebuild.
+- Queues `gpu-a100` (≤ 8 nodes, 48 h), `gpu-a100-dev` (≤ 2 nodes, 2 h), `gpu-a100-small` (1 GPU, 48 h); `qlimits`
+  shows the current limits. A node always comes with its 3 GPUs: use `-N <nodes> -n <3 × nodes>`, no `--gres`.
+- Launch with `ibrun` (not mpirun/mpiexec). `binding.sh` pins local rank 0 to core 0 (GPU 0 is on socket 0) and
+  ranks 1, 2 to cores 64, 96 (GPUs 1, 2 are on socket 1).
+- Modules: gcc, Intel MPI, cuda, mkl (BLAS/LAPACK), cmake. Versions can be chosen with `LS6_GCC`, `LS6_CUDA`,
+  `LS6_MKL` before sourcing `env.sh`.
+- Run in `$WORK` or `$SCRATCH` (purged after 10 days without access); `$HOME` is 10 GB.
+- Example of a long run with automatic stop and restart: `solvers/mps/runs/dam3dobs/dambreakobstacle3dh20n3navierbfadaptallfvgeom/`
+  (`job_ls6.slurm`, `README.md`).
 
 ## TRUBA
 

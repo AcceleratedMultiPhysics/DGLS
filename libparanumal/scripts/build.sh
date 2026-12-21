@@ -2,10 +2,10 @@
 # Load a cluster's environment and build a solver (default mps) with its preset.
 #
 #   scripts/build.sh <cluster> [solver] [make options]
-#   scripts/build.sh polaris                  # OCCA (first time), the libraries and solvers/mps
-#   scripts/build.sh aurora mps -j32
+#   scripts/build.sh lonestar6                # OCCA (first time), the libraries and solvers/mps
+#   scripts/build.sh truba mps -j32
 #
-# <cluster> is a folder of scripts/ with env.sh and build.mk: polaris, aurora, truba.
+# <cluster> is a folder of scripts/ with env.sh and build.mk: polaris, lonestar6, truba.
 set -e
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLUSTER=${1:?usage: scripts/build.sh <cluster> [solver] [make options]}

@@ -87,12 +87,6 @@ else
   endif
 endif
 
-#preconditioner precision (pfloat, include/types.h): float by default; `make LIBP_PFLOAT=double` (or the environment)
-#builds the multigrid and other preconditioners in double. Change it only after `make clean`.
-ifeq (double,${LIBP_PFLOAT})
-  LIBP_DEFINES+= -DLIBP_PFLOAT_DOUBLE
-endif
-
 ifeq (1,${LIBP_COVERAGE})
   export LIBP_CXXFLAGS+= --coverage -fprofile-abs-path
 endif

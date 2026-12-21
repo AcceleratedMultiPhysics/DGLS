@@ -5,7 +5,7 @@
 data/mpsDamBreakObstacle3D.h
 
 [MESH FILE]
-meshes/dam3d_obs_h10.msh
+meshes/dam3d_obs_h20.msh
 
 [MESH DIMENSION]
 3
@@ -17,7 +17,7 @@ meshes/dam3d_obs_h10.msh
 3
 
 [THREAD MODEL]
-DPCPP
+CUDA
 
 [PLATFORM NUMBER]
 0
@@ -47,7 +47,7 @@ FLOW
 0.0
 
 [TIME STEP]
-2.795125e-5
+5.59025e-5
 
 [FLOW ORDER]
 2
@@ -65,7 +65,7 @@ FLOW
 FALSE
 
 [OUTPUT FILE NAME]
-runs/dam3dobs/dambreakobstacle3dh10n3navierbfadaptallfvgeom/dambreakobstacle3dh10n3navierbfadaptallfvgeom
+runs/dam3dobs/dambreakobstacle3dh20n3navierbfadaptallfvgeom/dambreakobstacle3dh20n3navierbfadaptallfvgeom
 
 [REINITIALIZATION]
 TRUE
@@ -209,7 +209,7 @@ setups/probes_kleefsman.txt
 0.001
 
 [WALL SLIP LENGTH]
-0.01
+0.02
 
 [OUTFLOW BACKFLOW STABILIZATION]
 1.0
@@ -224,19 +224,15 @@ TRUE
 ALL
 
 [CHECKPOINT KEEP]
-TRUE
+FALSE
 
-[CHECKPOINT WALLTIME]
-167.25
-# h = 0.01 Kleefsman dam break with obstacle, t = 0 -> 6 s, for Aurora (SYCL/DPCPP, one rank per GPU tile).
+# h = 0.02 Kleefsman dam break with obstacle, t = 0 -> 6 s, CUDA, 24 ranks = 8 Lonestar6 A100 nodes x 3 GPUs.
 # Same model and numerics as the h = 0.04 desktop run (setupDamBreakObstacleH40N3NavierBFAdaptAllFVGeomHex3D.rc, completed to
-# 6 s 2026-12-20): geometric density, subcell FV in every band element, Navier slip l = h = 0.01, backflow stabilization 1,
-# adaptive dt (CFL 0.2) capped by TIME STEP = the h40 cap scaled by 0.01/0.04, PROPERTY THICKNESS 6 (eps = 0.02 m), N = 3,
+# 6 s 2026-12-20): geometric density, subcell FV in every band element, Navier slip l = h = 0.02, backflow stabilization 1,
+# adaptive dt (CFL 0.2) capped by TIME STEP = the h40 cap scaled by 0.02/0.04, PROPERTY THICKNESS 6 (eps = 0.02 m), N = 3,
 # IPDG + SPLIT + 1 pressure iteration. Interface (.tri) every 0.05 s, probes every 1 ms, no field files.
-# Mesh: meshes/dam3d_obs_h10.msh (324 x 101 x 101 grid minus the box, 3,293,275 hexes), generate it on Aurora with
-#   python3 meshes/genTankObstacleHex.py meshes/dam3d_obs_h10.msh 0.01
-# Ranks: 192 = 16 nodes x 12 tiles (17,150 elements per tile; Aurora queue capacity, max 16 nodes, 168 h). A restart
-# needs the same 192 ranks.
-# Checkpoints (~37 GB each, CHECKPOINT KEEP): only at t = 1, 2, ..., 6 s and one when CHECKPOINT WALLTIME [h] is reached
-# (job_aurora.pbs sets it to the job walltime minus 45 min), then the run stops; resubmit the same job, it restarts from
-# the newest complete checkpoint set.
+# Mesh: meshes/dam3d_obs_h20.msh (163 x 51 x 51 grid minus the box, 422,262 hexes, ~17,600 per GPU), generate it with
+#   python3 meshes/genTankObstacleHex.py meshes/dam3d_obs_h20.msh 0.02
+# Checkpoint: ONE set, overwritten (CHECKPOINT KEEP FALSE, <name>_chk_<rank>.chk, ~5 GB in all) every 1 s and when
+# CHECKPOINT WALLTIME is reached (job_ls6.slurm sets it to the job time limit minus 30 min); a restart needs the same
+# 24 ranks. See README.md in this folder.

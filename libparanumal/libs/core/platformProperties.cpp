@@ -135,23 +135,6 @@ void platform_t::DeviceProperties(){
     Props["compiler_flags"] += " -Wno-#warnings ";
     Props["defines/OCCA_USE_DPCPP"] = 1;
 
-    // OCCA's SYCL kernels say 'using namespace sycl', so dfloat4 -> double4 is sycl::vec<double,4>, whose x, y, z, w
-    // are member functions: the kernels' 'v.x = ...' does not compile (ellipticGradientHex3D, insVelocityGradient...,
-    // Aurora 2026-12-20). Map double4 and float4 to plain structs with data members instead (same layout, four
-    // consecutive values). Both are needed: the elliptic solvers build every kernel in double and in float
-    // (dfloat4 -> double4 or float4, pfloat4 in the multigrid levels); one struct of the build's dfloat size gave the
-    // float kernels 32-byte elements on 16-byte float4 buffers (GPU page fault in the pMG eigenvalue estimate).
-    // OCCA's preprocessor expands these macros in the kernel source only; CL/sycl.hpp is included before them.
-    Props["headers"].asArray();
-    Props["headers"] += std::string(
-      "#ifndef LIBP_VEC4_STRUCTS\n"
-      "#define LIBP_VEC4_STRUCTS\n"
-      "struct libp_double4 { double x, y, z, w; };\n"
-      "struct libp_float4 { float x, y, z, w; };\n"
-      "#endif\n"
-      "#define double4 libp_double4\n"
-      "#define float4 libp_float4\n");
-
     // SYCL kernels get no <cmath>: no M_PI, and only the generic log10
     Props["defines/M_PI"] = "3.14159265358979323846";
     Props["defines/log10f"] = "log10";

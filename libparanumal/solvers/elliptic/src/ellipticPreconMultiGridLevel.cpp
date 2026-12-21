@@ -26,10 +26,6 @@ SOFTWARE.
 
 #include "elliptic.hpp"
 #include "ellipticPrecon.hpp"
-#include <cmath>
-#include <cstdlib>
-#include <type_traits>
-#include <algorithm>
 
 void MGLevel::Operator(deviceMemory<pfloat>& o_x, deviceMemory<pfloat>& o_Ax) {
 
@@ -435,117 +431,11 @@ pfloat MGLevel::maxEigSmoothAx(){
 
   pfloat norm_vo =  linAlg.norm2(N, o_Vx, mesh.comm);
 
-  // LIBP_MG_EIG_VERBOSE=1: print the Arnoldi norms and the Hessenberg matrix (rank 0), e.g. to find a backend whose
-  // operator returns zeros or NaN (DGEBAL then reports a bad parameter)
-  const bool eigVerbose = (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) && (mesh.rank == 0);
-  if (eigVerbose) printf("\nmaxEigSmoothAx: N %d M %d k %d |v0| %g |invDiagA|_max ", (int)N, (int)M, k, (double)norm_vo);
-  if (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) {
-    memory<pfloat> d(N);
-    o_invDiagA.copyTo(d);
-    double dmax = 0.0; dlong nbad = 0;
-    for (dlong n = 0; n < N; ++n) { const double v = std::abs((double)d[n]); if (!(v < 1e30)) ++nbad; else dmax = std::max(dmax, v); }
-    if (eigVerbose) printf("%g (non-finite %d)\n", dmax, (int)nbad);
-    // isolate the NaN: host vector, device copy read back, float and double device reductions
-    double hn = 0.0, dn = 0.0; dlong nbadV = 0;
-    for (dlong n = 0; n < N; ++n) hn += (double)Vx[n]*(double)Vx[n];
-    memory<pfloat> back(M);
-    o_Vx.copyTo(back);
-    for (dlong n = 0; n < N; ++n) { dn += (double)back[n]*(double)back[n]; if (!(std::abs((double)back[n]) < 1e30)) ++nbadV; }
-    pfloat nrm2b = linAlg.norm2(N, o_Vx, mesh.comm);
-    pfloat ip = linAlg.innerProd(N, o_Vx, o_Vx, mesh.comm);
-    pfloat mx = linAlg.max(N, o_Vx, mesh.comm);
-    memory<double> Vd(N);
-    for (dlong n = 0; n < N; ++n) Vd[n] = (double)Vx[n];
-    deviceMemory<double> o_Vd = elliptic.platform.malloc<double>(Vd);
-    double nd = linAlg.norm2(N, o_Vd, mesh.comm);
-    if (eigVerbose) printf("maxEigSmoothAx: host |v| %g, device copy read back |v| %g (non-finite %d), device float norm2 %g "
-                           "innerProd %g max %g, device double norm2 %g (rank 0 values; device ones are global)\n",
-                           std::sqrt(hn), std::sqrt(dn), (int)nbadV, (double)nrm2b, (double)ip, (double)mx, nd);
-  }
-
   linAlg.axpy(N, (pfloat)1./norm_vo, o_Vx, zero, o_V[0]);
 
   for(int j=0; j<k; j++){
     // v[j+1] = invD*(A*v[j])
     Operator(o_V[j],o_AVx);
-    if (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) {
-      pfloat nA = linAlg.norm2(N, o_AVx, mesh.comm);
-      if (eigVerbose) printf("maxEigSmoothAx: j %d |A v_j| %g\n", j, (double)nA);
-      if (j == 0) {
-        // inputs and the gradient alone (double operator path only): non-finite counts on rank 0
-        if constexpr (std::is_same_v<pfloat, dfloat>) {
-          auto nonfinite = [](const memory<dfloat>& a, const dlong n0, const dlong n1) {
-            dlong c = 0; for (dlong n = n0; n < n1; ++n) if (!(std::abs((double)a[n]) < 1e30)) ++c; return c; };
-          const dlong Nloc = (dlong)mesh.Nelements*mesh.Np;
-          memory<dfloat> h(std::max<dlong>(Nloc*4, (dlong)mesh.o_vgeo.length()));
-          o_V[j].copyTo(h, Nloc);                const dlong bq = nonfinite(h, 0, Nloc);
-          mesh.o_vgeo.copyTo(h, mesh.o_vgeo.length()); const dlong bv = nonfinite(h, 0, mesh.o_vgeo.length());
-          memory<dfloat> hs(mesh.o_sgeo.length()); mesh.o_sgeo.copyTo(hs); const dlong bs = nonfinite(hs, 0, mesh.o_sgeo.length());
-          // output preset to zero: an exact 0 afterwards means 'not written' (the gradient of a random vector is never 0)
-          memory<dfloat> zero(Nloc*4 + (dlong)mesh.totalHaloPairs*mesh.Np*4, 0.0);
-          deviceMemory<dfloat> o_g = elliptic.platform.malloc<dfloat>(zero);
-          elliptic.partialGradientKernel(mesh.Nelements, (dlong)0, mesh.o_vgeo, mesh.o_D, o_V[j], o_g);
-          memory<dfloat> hg(Nloc*4); o_g.copyTo(hg, Nloc*4);
-          const dlong bg = nonfinite(hg, 0, Nloc*4);
-          // per node position inside the element (node n = i + Nq j + Nq^2 k, 4 values each): elements with a
-          // non-finite value there / elements with an unwritten (exact 0) w component (w = q itself)
-          if (eigVerbose) {
-            const int Np = mesh.Np;
-            memory<dlong> nbad(Np, 0), nzero(Np, 0);
-            for (dlong e = 0; e < mesh.Nelements; ++e)
-              for (int n = 0; n < Np; ++n) {
-                const dlong b = 4*((dlong)e*Np + n);
-                bool bad = false; for (int c = 0; c < 4; ++c) if (!(std::abs((double)hg[b+c]) < 1e30)) bad = true;
-                if (bad) ++nbad[n];
-                if (hg[b+3] == 0.0) ++nzero[n];
-              }
-            printf("maxEigSmoothAx: gradient per node n (Np %d): elements with non-finite / with unwritten w, of %d\n", Np, (int)mesh.Nelements);
-            for (int n = 0; n < Np; ++n) printf("  n %2d: %d / %d%s", n, (int)nbad[n], (int)nzero[n], (n % 4 == 3) ? "\n" : ";");
-            if (Np % 4) printf("\n");
-            // which elements: first/second half of the element range, even/odd element index
-            dlong bh[2] = {0, 0}, bp[2] = {0, 0};
-            for (dlong e = 0; e < mesh.Nelements; ++e) {
-              bool bad = false;
-              for (int n = 0; n < Np && !bad; ++n) { const dlong b = 4*((dlong)e*Np + n); if (hg[b+3] == 0.0 || !(std::abs((double)hg[b]) < 1e30)) bad = true; }
-              if (bad) { ++bh[(2*e >= mesh.Nelements) ? 1 : 0]; ++bp[e % 2]; }
-            }
-            printf("maxEigSmoothAx: bad elements: first half %d, second half %d, even %d, odd %d; first bad element ",
-                   (int)bh[0], (int)bh[1], (int)bp[0], (int)bp[1]);
-            for (dlong e = 0; e < mesh.Nelements; ++e) {
-              bool bad = false;
-              for (int n = 0; n < Np && !bad; ++n) { const dlong b = 4*((dlong)e*Np + n); if (hg[b+3] == 0.0) bad = true; }
-              if (bad) { printf("%d", (int)e); break; }
-            }
-            printf("; device %s\n", elliptic.platform.device.properties().toString().c_str());
-            // first element: the w components should equal v_0 there
-            memory<dfloat> q0(Np); o_V[j].copyTo(q0, Np);
-            printf("maxEigSmoothAx: element 0, w vs v_0 for n = 0..7:");
-            for (int n = 0; n < std::min(Np, 8); ++n) printf(" (%.3g %.3g)", (double)hg[4*n+3], (double)q0[n]);
-            printf("\n");
-          }
-          double gmax = 0.0; for (dlong n = 0; n < Nloc*4; ++n) if (std::abs((double)hg[n]) < 1e30) gmax = std::max(gmax, std::abs((double)hg[n]));
-          if (eigVerbose) printf("maxEigSmoothAx: non-finite in v_0 %d, vgeo %d of %d, sgeo %d of %d, gradient alone %d of %d (max |finite| %g)\n",
-                                 (int)bq, (int)bv, (int)mesh.o_vgeo.length(), (int)bs, (int)mesh.o_sgeo.length(), (int)bg, (int)(Nloc*4), gmax);
-        }
-        // where are the non-finite entries of A v_0: internal elements or halo elements (next to other ranks)?
-        memory<pfloat> av(M);
-        o_AVx.copyTo(av);
-        const int Np = mesh.Np;
-        dlong badInt = 0, badHalo = 0, badTail = 0;
-        for (dlong e = 0; e < mesh.NinternalElements; ++e) {
-          const dlong el = mesh.internalElementIds[e];
-          for (int n = 0; n < Np; ++n) if (!(std::abs((double)av[el*Np+n]) < 1e30)) { ++badInt; }
-        }
-        for (dlong e = 0; e < mesh.NhaloElements; ++e) {
-          const dlong el = mesh.haloElementIds[e];
-          for (int n = 0; n < Np; ++n) if (!(std::abs((double)av[el*Np+n]) < 1e30)) { ++badHalo; }
-        }
-        for (dlong n = (dlong)mesh.Nelements*Np; n < N; ++n) if (!(std::abs((double)av[n]) < 1e30)) ++badTail;
-        if (eigVerbose) printf("maxEigSmoothAx: A v_0 non-finite: internal %d of %d elements x Np, halo %d of %d, beyond Nelements*Np %d "
-                               "(Nelements %d, N %d, Np %d, ranks %d)\n", (int)badInt, (int)mesh.NinternalElements,
-                               (int)badHalo, (int)mesh.NhaloElements, (int)badTail, (int)mesh.Nelements, (int)N, Np, mesh.size);
-      }
-    }
     linAlg.amxpy(N, one, o_invDiagA, o_AVx, zero, o_V[j+1]);
 
     // modified Gram-Schmidth
@@ -565,13 +455,7 @@ pfloat MGLevel::maxEigSmoothAx(){
       linAlg.scale(N, (pfloat)1.0/norm_vj, o_V[j+1]);
 
       H[j+1+ j*k] = static_cast<double>(norm_vj);
-      if (eigVerbose) printf("maxEigSmoothAx: j %d |v_j+1| %g\n", j, (double)norm_vj);
     }
-  }
-  if (eigVerbose) {
-    printf("maxEigSmoothAx: H =\n");
-    for (int i = 0; i < k; ++i) { for (int jj = 0; jj < k; ++jj) printf(" %10.3e", H[i + jj*k]); printf("\n"); }
-    fflush(stdout);
   }
 
   memory<double> WR(k);
