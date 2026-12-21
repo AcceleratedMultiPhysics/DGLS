@@ -443,6 +443,22 @@ pfloat MGLevel::maxEigSmoothAx(){
     double dmax = 0.0; dlong nbad = 0;
     for (dlong n = 0; n < N; ++n) { const double v = std::abs((double)d[n]); if (!(v < 1e30)) ++nbad; else dmax = std::max(dmax, v); }
     if (eigVerbose) printf("%g (non-finite %d)\n", dmax, (int)nbad);
+    // isolate the NaN: host vector, device copy read back, float and double device reductions
+    double hn = 0.0, dn = 0.0; dlong nbadV = 0;
+    for (dlong n = 0; n < N; ++n) hn += (double)Vx[n]*(double)Vx[n];
+    memory<pfloat> back(M);
+    o_Vx.copyTo(back);
+    for (dlong n = 0; n < N; ++n) { dn += (double)back[n]*(double)back[n]; if (!(std::abs((double)back[n]) < 1e30)) ++nbadV; }
+    pfloat nrm2b = linAlg.norm2(N, o_Vx, mesh.comm);
+    pfloat ip = linAlg.innerProd(N, o_Vx, o_Vx, mesh.comm);
+    pfloat mx = linAlg.max(N, o_Vx, mesh.comm);
+    memory<double> Vd(N);
+    for (dlong n = 0; n < N; ++n) Vd[n] = (double)Vx[n];
+    deviceMemory<double> o_Vd = elliptic.platform.malloc<double>(Vd);
+    double nd = linAlg.norm2(N, o_Vd, mesh.comm);
+    if (eigVerbose) printf("maxEigSmoothAx: host |v| %g, device copy read back |v| %g (non-finite %d), device float norm2 %g "
+                           "innerProd %g max %g, device double norm2 %g (rank 0 values; device ones are global)\n",
+                           std::sqrt(hn), std::sqrt(dn), (int)nbadV, (double)nrm2b, (double)ip, (double)mx, nd);
   }
 
   linAlg.axpy(N, (pfloat)1./norm_vo, o_Vx, zero, o_V[0]);
