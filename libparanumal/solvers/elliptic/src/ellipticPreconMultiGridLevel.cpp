@@ -469,6 +469,25 @@ pfloat MGLevel::maxEigSmoothAx(){
     if (getenv("LIBP_MG_EIG_VERBOSE") != nullptr) {
       pfloat nA = linAlg.norm2(N, o_AVx, mesh.comm);
       if (eigVerbose) printf("maxEigSmoothAx: j %d |A v_j| %g\n", j, (double)nA);
+      if (j == 0) {
+        // where are the non-finite entries of A v_0: internal elements or halo elements (next to other ranks)?
+        memory<pfloat> av(M);
+        o_AVx.copyTo(av);
+        const int Np = mesh.Np;
+        dlong badInt = 0, badHalo = 0, badTail = 0;
+        for (dlong e = 0; e < mesh.NinternalElements; ++e) {
+          const dlong el = mesh.internalElementIds[e];
+          for (int n = 0; n < Np; ++n) if (!(std::abs((double)av[el*Np+n]) < 1e30)) { ++badInt; }
+        }
+        for (dlong e = 0; e < mesh.NhaloElements; ++e) {
+          const dlong el = mesh.haloElementIds[e];
+          for (int n = 0; n < Np; ++n) if (!(std::abs((double)av[el*Np+n]) < 1e30)) { ++badHalo; }
+        }
+        for (dlong n = (dlong)mesh.Nelements*Np; n < N; ++n) if (!(std::abs((double)av[n]) < 1e30)) ++badTail;
+        if (eigVerbose) printf("maxEigSmoothAx: A v_0 non-finite: internal %d of %d elements x Np, halo %d of %d, beyond Nelements*Np %d "
+                               "(Nelements %d, N %d, Np %d, ranks %d)\n", (int)badInt, (int)mesh.NinternalElements,
+                               (int)badHalo, (int)mesh.NhaloElements, (int)badTail, (int)mesh.Nelements, (int)N, Np, mesh.size);
+      }
     }
     linAlg.amxpy(N, one, o_invDiagA, o_AVx, zero, o_V[j+1]);
 
