@@ -28,6 +28,8 @@ SOFTWARE.
 #include "ellipticPrecon.hpp"
 #include <cmath>
 #include <cstdlib>
+#include <type_traits>
+#include <algorithm>
 
 void MGLevel::Operator(deviceMemory<pfloat>& o_x, deviceMemory<pfloat>& o_Ax) {
 
@@ -470,6 +472,23 @@ pfloat MGLevel::maxEigSmoothAx(){
       pfloat nA = linAlg.norm2(N, o_AVx, mesh.comm);
       if (eigVerbose) printf("maxEigSmoothAx: j %d |A v_j| %g\n", j, (double)nA);
       if (j == 0) {
+        // inputs and the gradient alone (double operator path only): non-finite counts on rank 0
+        if constexpr (std::is_same_v<pfloat, dfloat>) {
+          auto nonfinite = [](const memory<dfloat>& a, const dlong n0, const dlong n1) {
+            dlong c = 0; for (dlong n = n0; n < n1; ++n) if (!(std::abs((double)a[n]) < 1e30)) ++c; return c; };
+          const dlong Nloc = (dlong)mesh.Nelements*mesh.Np;
+          memory<dfloat> h(std::max<dlong>(Nloc*4, (dlong)mesh.o_vgeo.length()));
+          o_V[j].copyTo(h, Nloc);                const dlong bq = nonfinite(h, 0, Nloc);
+          mesh.o_vgeo.copyTo(h, mesh.o_vgeo.length()); const dlong bv = nonfinite(h, 0, mesh.o_vgeo.length());
+          memory<dfloat> hs(mesh.o_sgeo.length()); mesh.o_sgeo.copyTo(hs); const dlong bs = nonfinite(hs, 0, mesh.o_sgeo.length());
+          deviceMemory<dfloat> o_g = elliptic.platform.malloc<dfloat>(Nloc*4 + (dlong)mesh.totalHaloPairs*mesh.Np*4);
+          elliptic.partialGradientKernel(mesh.Nelements, (dlong)0, mesh.o_vgeo, mesh.o_D, o_V[j], o_g);
+          memory<dfloat> hg(Nloc*4); o_g.copyTo(hg, Nloc*4);
+          const dlong bg = nonfinite(hg, 0, Nloc*4);
+          double gmax = 0.0; for (dlong n = 0; n < Nloc*4; ++n) if (std::abs((double)hg[n]) < 1e30) gmax = std::max(gmax, std::abs((double)hg[n]));
+          if (eigVerbose) printf("maxEigSmoothAx: non-finite in v_0 %d, vgeo %d of %d, sgeo %d of %d, gradient alone %d of %d (max |finite| %g)\n",
+                                 (int)bq, (int)bv, (int)mesh.o_vgeo.length(), (int)bs, (int)mesh.o_sgeo.length(), (int)bg, (int)(Nloc*4), gmax);
+        }
         // where are the non-finite entries of A v_0: internal elements or halo elements (next to other ranks)?
         memory<pfloat> av(M);
         o_AVx.copyTo(av);
