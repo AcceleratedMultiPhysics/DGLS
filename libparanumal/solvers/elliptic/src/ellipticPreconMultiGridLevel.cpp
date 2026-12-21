@@ -481,10 +481,33 @@ pfloat MGLevel::maxEigSmoothAx(){
           o_V[j].copyTo(h, Nloc);                const dlong bq = nonfinite(h, 0, Nloc);
           mesh.o_vgeo.copyTo(h, mesh.o_vgeo.length()); const dlong bv = nonfinite(h, 0, mesh.o_vgeo.length());
           memory<dfloat> hs(mesh.o_sgeo.length()); mesh.o_sgeo.copyTo(hs); const dlong bs = nonfinite(hs, 0, mesh.o_sgeo.length());
-          deviceMemory<dfloat> o_g = elliptic.platform.malloc<dfloat>(Nloc*4 + (dlong)mesh.totalHaloPairs*mesh.Np*4);
+          // output preset to zero: an exact 0 afterwards means 'not written' (the gradient of a random vector is never 0)
+          memory<dfloat> zero(Nloc*4 + (dlong)mesh.totalHaloPairs*mesh.Np*4, 0.0);
+          deviceMemory<dfloat> o_g = elliptic.platform.malloc<dfloat>(zero);
           elliptic.partialGradientKernel(mesh.Nelements, (dlong)0, mesh.o_vgeo, mesh.o_D, o_V[j], o_g);
           memory<dfloat> hg(Nloc*4); o_g.copyTo(hg, Nloc*4);
           const dlong bg = nonfinite(hg, 0, Nloc*4);
+          // per node position inside the element (node n = i + Nq j + Nq^2 k, 4 values each): elements with a
+          // non-finite value there / elements with an unwritten (exact 0) w component (w = q itself)
+          if (eigVerbose) {
+            const int Np = mesh.Np;
+            memory<dlong> nbad(Np, 0), nzero(Np, 0);
+            for (dlong e = 0; e < mesh.Nelements; ++e)
+              for (int n = 0; n < Np; ++n) {
+                const dlong b = 4*((dlong)e*Np + n);
+                bool bad = false; for (int c = 0; c < 4; ++c) if (!(std::abs((double)hg[b+c]) < 1e30)) bad = true;
+                if (bad) ++nbad[n];
+                if (hg[b+3] == 0.0) ++nzero[n];
+              }
+            printf("maxEigSmoothAx: gradient per node n (Np %d): elements with non-finite / with unwritten w, of %d\n", Np, (int)mesh.Nelements);
+            for (int n = 0; n < Np; ++n) printf("  n %2d: %d / %d%s", n, (int)nbad[n], (int)nzero[n], (n % 4 == 3) ? "\n" : ";");
+            if (Np % 4) printf("\n");
+            // first element: the w components should equal v_0 there
+            memory<dfloat> q0(Np); o_V[j].copyTo(q0, Np);
+            printf("maxEigSmoothAx: element 0, w vs v_0 for n = 0..7:");
+            for (int n = 0; n < std::min(Np, 8); ++n) printf(" (%.3g %.3g)", (double)hg[4*n+3], (double)q0[n]);
+            printf("\n");
+          }
           double gmax = 0.0; for (dlong n = 0; n < Nloc*4; ++n) if (std::abs((double)hg[n]) < 1e30) gmax = std::max(gmax, std::abs((double)hg[n]));
           if (eigVerbose) printf("maxEigSmoothAx: non-finite in v_0 %d, vgeo %d of %d, sgeo %d of %d, gradient alone %d of %d (max |finite| %g)\n",
                                  (int)bq, (int)bv, (int)mesh.o_vgeo.length(), (int)bs, (int)mesh.o_sgeo.length(), (int)bg, (int)(Nloc*4), gmax);
