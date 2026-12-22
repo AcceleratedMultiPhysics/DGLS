@@ -38,6 +38,7 @@ SOFTWARE.
   // d = lambda*inv(D)*(r-A*x)
   for(dlong b=0;b<Nblocks;++b;@outer){
     @exclusive dlong blockStart, blockEnd, start;
+    @exclusive int longRow;
     @shared dfloat temp[p_NonzerosPerBlock];
 
     for(dlong n=0;n<p_BLOCKSIZE;++n;@inner){
@@ -45,16 +46,28 @@ SOFTWARE.
       blockEnd   = blockStarts[b+1];
       start = rowStarts[blockStart];
 
-      for (dlong id=start+n;id<rowStarts[blockEnd];id+=p_BLOCKSIZE) {
-        temp[id-start] = vals[id]*x[cols[id]];
+      const dlong end = rowStarts[blockEnd];
+      //a row with more than p_NonzerosPerBlock nonzeros is alone in its block (parCSR::syncToDevice): each thread
+      //stores the sum of a strided part of it, and these p_BLOCKSIZE partial sums are added below
+      longRow = (end-start > p_NonzerosPerBlock);
+      if (longRow) {
+        dfloat partial = 0.;
+        for (dlong id=start+n;id<end;id+=p_BLOCKSIZE) {
+          partial += vals[id]*x[cols[id]];
+        }
+        temp[n] = partial;
+      } else {
+        for (dlong id=start+n;id<end;id+=p_BLOCKSIZE) {
+          temp[id-start] = vals[id]*x[cols[id]];
+        }
       }
     }
 
     for(dlong n=0;n<p_BLOCKSIZE;++n;@inner){
       for (dlong row=blockStart+n;row<blockEnd;row+=p_BLOCKSIZE) {
 
-        const dlong colStart = rowStarts[row]  -start;
-        const dlong colEnd   = rowStarts[row+1]-start;
+        const dlong colStart = longRow ? 0           : rowStarts[row]  -start;
+        const dlong colEnd   = longRow ? p_BLOCKSIZE : rowStarts[row+1]-start;
 
         dfloat result = r[row];
         for (int i=colStart;i<colEnd;i++) {
@@ -81,6 +94,7 @@ SOFTWARE.
   // d = lambda*inv(D)*(-A*x)
   for(dlong b=0;b<Nblocks;++b;@outer){
     @exclusive dlong blockStart, blockEnd, start;
+    @exclusive int longRow;
     @shared dfloat temp[p_NonzerosPerBlock];
 
     for(dlong n=0;n<p_BLOCKSIZE;++n;@inner){
@@ -88,8 +102,20 @@ SOFTWARE.
       blockEnd   = blockStarts[b+1];
       start = rowStarts[blockStart];
 
-      for (dlong id=start+n;id<rowStarts[blockEnd];id+=p_BLOCKSIZE) {
-        temp[id-start] = vals[id]*x[cols[id]];
+      const dlong end = rowStarts[blockEnd];
+      //a row with more than p_NonzerosPerBlock nonzeros is alone in its block (parCSR::syncToDevice): each thread
+      //stores the sum of a strided part of it, and these p_BLOCKSIZE partial sums are added below
+      longRow = (end-start > p_NonzerosPerBlock);
+      if (longRow) {
+        dfloat partial = 0.;
+        for (dlong id=start+n;id<end;id+=p_BLOCKSIZE) {
+          partial += vals[id]*x[cols[id]];
+        }
+        temp[n] = partial;
+      } else {
+        for (dlong id=start+n;id<end;id+=p_BLOCKSIZE) {
+          temp[id-start] = vals[id]*x[cols[id]];
+        }
       }
     }
 
@@ -97,8 +123,8 @@ SOFTWARE.
       for (dlong row=blockStart+n;row<blockEnd;row+=p_BLOCKSIZE) {
 
         const dlong m = rows[row];
-        const dlong colStart = rowStarts[row]  -start;
-        const dlong colEnd   = rowStarts[row+1]-start;
+        const dlong colStart = longRow ? 0           : rowStarts[row]  -start;
+        const dlong colEnd   = longRow ? p_BLOCKSIZE : rowStarts[row+1]-start;
 
         dfloat result = 0.0;
         for (int i=colStart;i<colEnd;i++) {

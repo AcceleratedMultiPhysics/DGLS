@@ -37,9 +37,10 @@ namespace parAlmond {
 
   //NC: Hard code these for now. Should be sufficient for GPU devices, but needs attention for CPU
   constexpr int blockSize = 256;
-  constexpr int NonzerosPerBlock = 4096; //should be a multiple of blockSize for good unrolling
-                                        //(4096, was 2048: smoothed-aggregation coarse levels of large 3D periodic
-                                        // runs reach rows of >2048 nonzeros; 32 KB of shared memory per block)
+  //Nonzeros staged in shared memory per row block (multiple of blockSize for good unrolling). A row with more
+  //nonzeros than this gets a row block of its own and is summed without staging (see okl/SpMVcsr.okl).
+  constexpr int NonzerosPerBlock = 4096;
+  static_assert(NonzerosPerBlock >= blockSize, "the long-row path stores one partial sum per thread in shared memory");
 
   extern kernel_t SpMVcsrKernel1;
   extern kernel_t SpMVcsrKernel2;

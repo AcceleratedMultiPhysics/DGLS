@@ -470,10 +470,8 @@ void parCSR::syncToDevice() {
       diag.NrowBlocks=1;
       for (dlong i=0;i<Nrows;i++) {
         dlong rowSize = diag.rowStarts[i+1]-diag.rowStarts[i];
-
-        //this may be pathalogically big. We can't currently run this
-        LIBP_ABORT("Multiplicity of row: " << i << " is " << rowSize << " in parAlmond::parCSR setup and is too large.",
-                   rowSize > parAlmond::NonzerosPerBlock);
+        //a row longer than NonzerosPerBlock (dense rows of the coarsest AMG levels, mostly off-rank on many ranks)
+        //ends up alone in its row block below; the kernels then sum it without staging it in shared memory
 
         if (blockSum+rowSize > parAlmond::NonzerosPerBlock) { //adding this row will exceed the nnz per block
           diag.NrowBlocks++; //count the previous block
@@ -511,10 +509,8 @@ void parCSR::syncToDevice() {
       offd.NrowBlocks=1;
       for (dlong i=0;i<offd.nzRows;i++) {
         dlong rowSize = offd.mRowStarts[i+1]-offd.mRowStarts[i];
-
-        //this row may be pathalogically big. We can't currently run this
-        LIBP_ABORT("Multiplicity of row: " << i << " is " << rowSize << " in parAlmond::parCSR setup and is too large.",
-                   rowSize > parAlmond::NonzerosPerBlock);
+        //a row longer than NonzerosPerBlock (dense rows of the coarsest AMG levels, mostly off-rank on many ranks)
+        //ends up alone in its row block below; the kernels then sum it without staging it in shared memory
 
         if (blockSum+rowSize > parAlmond::NonzerosPerBlock) { //adding this row will exceed the nnz per block
           offd.NrowBlocks++; //count the previous block
